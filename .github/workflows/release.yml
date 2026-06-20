@@ -12,12 +12,11 @@ jobs:
   build:
     strategy:
       matrix:
-        include:
-          - os: macos-13
-            target: x86_64-apple-darwin
-          - os: macos-14
-            target: aarch64-apple-darwin
-    runs-on: ${{ matrix.os }}
+        target: [x86_64-apple-darwin, aarch64-apple-darwin]
+    # Cross-compile both targets from one Apple Silicon runner instead of also depending on
+    # macos-13 — that runner pool has shown multi-minute queue times, while Xcode's clang on
+    # macos-14 cross-compiles x86_64-apple-darwin natively without extra toolchain setup.
+    runs-on: macos-14
     steps:
       - uses: actions/checkout@v4
 
