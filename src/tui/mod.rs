@@ -132,10 +132,8 @@ fn handle_key(
             KeyCode::Enter => app.toggle_collapse_at_cursor(),
             KeyCode::Char('a') => app.select_all_safe(),
             KeyCode::Char('c') => app.clear_selection(),
-            KeyCode::Char('d') => {
-                if app.selected_count() > 0 {
-                    app.screen = Screen::Confirm;
-                }
+            KeyCode::Char('d') if app.selected_count() > 0 => {
+                app.screen = Screen::Confirm;
             }
             _ => {}
         },

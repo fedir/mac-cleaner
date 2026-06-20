@@ -69,7 +69,7 @@ pub fn scan_large_files(home: &Path, claimed: &HashSet<PathBuf>) -> Vec<Batch> {
         });
     }
 
-    files.sort_by(|a, b| b.size.cmp(&a.size));
+    files.sort_by_key(|f| std::cmp::Reverse(f.size));
     files.truncate(TOP_N);
 
     files

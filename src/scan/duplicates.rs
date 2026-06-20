@@ -149,7 +149,7 @@ fn scan_duplicates_in(home: &Path, scope_dirs: &[&str]) -> Vec<Batch> {
 /// `Batch` of deletable duplicates. Split out from `scan_duplicates` so the grouping logic can
 /// be unit-tested without touching the filesystem.
 fn build_duplicate_batch(home: &Path, mut files: Vec<(PathBuf, u64, Option<SystemTime>)>) -> Batch {
-    files.sort_by(|a, b| a.2.cmp(&b.2));
+    files.sort_by_key(|f| f.2);
     let (keep_path, size, _) = files[0].clone();
     let dupes: Vec<Candidate> = files[1..]
         .iter()
@@ -217,7 +217,7 @@ mod tests {
         assert!(batch
             .items
             .iter()
-            .all(|c| c.path != PathBuf::from("/home/user/Downloads/older.zip")));
+            .all(|c| c.path != Path::new("/home/user/Downloads/older.zip")));
         assert_eq!(batch.total_size(), 200);
     }
 
