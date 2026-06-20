@@ -1,0 +1,35 @@
+use std::fs;
+use std::path::Path;
+use std::time::SystemTime;
+
+use walkdir::WalkDir;
+
+/// Recursively sums the size of all files under `path` (or returns the file size if `path` is a file).
+/// Unreadable entries (permission denied, broken symlinks) are skipped rather than failing the scan.
+pub fn dir_size(path: &Path) -> u64 {
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        if meta.is_file() {
+            return meta.len();
+        }
+    }
+    WalkDir::new(path)
+        .into_iter()
+        .filter_map(|e| e.ok())
+        .filter_map(|e| e.metadata().ok())
+        .filter(|m| m.is_file())
+        .map(|m| m.len())
+        .sum()
+}
+
+pub fn last_accessed(path: &Path) -> Option<SystemTime> {
+    fs::metadata(path)
+        .ok()
+        .and_then(|m| m.accessed().or_else(|_| m.modified()).ok())
+}
+
+pub fn days_since(time: SystemTime) -> u64 {
+    SystemTime::now()
+        .duration_since(time)
+        .map(|d| d.as_secs() / 86_400)
+        .unwrap_or(0)
+}

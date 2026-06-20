@@ -1,0 +1,114 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Commands
+
+```
+make build       # cargo build (debug)
+make release     # cargo build --release
+make run         # launch the interactive TUI (release)
+make dry-run     # TUI with --dry-run (no files are ever touched)
+make plain       # one-shot plain-text report, no TUI — fastest way to sanity-check scan output
+make test        # cargo test --release
+make clippy      # cargo clippy --release -- -D warnings
+make fmt         # cargo fmt
+make check       # fmt + clippy + test, run this before considering a change done
+```
+
+Run a single test: `cargo test <test_name>` (e.g. `cargo test files_identical_detects_matching_content`).
+
+The TUI uses crossterm raw mode + an alternate screen, so it requires a real tty. To drive it
+non-interactively for verification, use `tmux` (`tmux new-session -d ... "cargo run --release -- --dry-run"`,
+then `tmux send-keys` / `tmux capture-pane -p`) rather than piping stdin/stdout directly.
+
+## Architecture
+
+Single binary crate. The pipeline is: **scan → model → TUI/cleaner**.
+
+### Data model (`src/model.rs`)
+- `Candidate` — one filesystem path + its size, dir/file flag, last-accessed time.
+- `Category` — `CacheLogs`, `DevClutter(DevKind)`, `LargeOld`, `Duplicates`. `Category::is_low_risk()`
+  determines what the TUI's "select all safe" picks (caches/logs and dev clutter, but never `.git`,
+  never `LargeOld`/`Duplicates`).
+- `Batch` — a group of `Candidate`s presented and selected as one unit (e.g. all of one app's
+  cache, or one set of duplicate copies). `Batch.keep` (duplicates only) marks the copy that is
+  never offered for deletion. `Batch.note` carries warnings shown in the UI (e.g. "run `git gc`
+  instead of deleting").
+
+### Scanners (`src/scan/`)
+Four independent scanners, all scoped to `$HOME` only (no sudo/system paths), each returning `Vec<Batch>`:
+- `categories.rs` — known cache/log locations (`~/Library/Caches/*`, Xcode DerivedData, iOS
+  backups, package-manager caches, `~/.Trash`, etc.). One batch per discovered directory.
+- `dev_clutter.rs` — walks `$HOME` looking for `node_modules`, `target/` (only if a sibling
+  `Cargo.toml` exists), `build`/`dist`/`.next` (only if a sibling `package.json` exists),
+  Python venvs (verified via `pyvenv.cfg`), `__pycache__`, and `.git`. Stops descending once it
+  matches a clutter dir (`skip_current_dir`) so it never recurses into `node_modules` internals.
+  Skips top-level tool/install dirs (`.nvm`, `.cargo`, `.vscode`, etc.) — these contain their own
+  internal `node_modules`/`dist` that would break the tool if deleted. Walks upward from a match
+  to the nearest manifest file (`package.json`/`Cargo.toml`/`pyproject.toml`/`go.mod`) to derive a
+  human-friendly project name for the batch label.
+- `large_files.rs` — top 50 biggest individual files under `$HOME`, flagged "old" past 180 days.
+  Takes a `claimed: &HashSet<PathBuf>` (the paths already matched by the cache/dev-clutter scans)
+  so the same directory isn't both reported as e.g. `node_modules` and walked again as loose files.
+- `duplicates.rs` — scoped to `Downloads`/`Desktop`/`Documents`/`Pictures`/`Movies` only (hashing
+  the whole home directory would be too slow). Three-stage pipeline to avoid both false positives
+  and missed duplicates: group by file size → BLAKE3-hash files that share a size → byte-for-byte
+  `files_identical` verification within each hash bucket via `verify_identical_subgroups` (guards
+  against the theoretical case of a hash collision before anything is offered for deletion). The
+  oldest copy (by accessed/modified time) in a verified group is kept; the rest become the
+  batch's deletable items.
+
+`main.rs` runs `scan_cache_logs` → `scan_dev_clutter` → builds the `claimed` set from their
+candidates → `scan_large_files` → `scan_duplicates`, in that order — this order matters because of
+the `claimed`-set double-counting guard.
+
+`duplicates.rs` also exposes `scan_downloads_duplicates`, a thin wrapper over the same
+size→hash→`verify_identical_subgroups` pipeline restricted to `~/Downloads` only (via an internal
+`scan_duplicates_in(home, scope_dirs)` taking the scope list as a parameter). This backs the
+standalone `--downloads-duplicates` CLI flag (`tui::ScanMode::DownloadsDuplicatesOnly`), which
+skips every other scanner entirely — see `tui/mod.rs::run_scan`.
+
+### Cleaner (`src/cleaner.rs`)
+`clean(batches, dry_run)` is the only place that touches the filesystem for deletion. It iterates
+selected batches' items and calls `trash::delete` (never a permanent delete) per item, collecting
+per-item success/failure rather than aborting on the first error. `dry_run` short-circuits before
+the actual `trash::delete` call but still reports what would have happened, so the dry-run path and
+the real path share the same selection/reporting logic. `CleanResult.trashed` is `Vec<TrashedItem>`
+(path + size + category title), not just paths — that's what lets `write_report` produce a
+per-category breakdown without re-deriving anything from `batches`.
+
+`write_report(home, result, dry_run)` writes a timestamped report to
+`~/Library/Logs/mac-cleaner/cleanup-<date>-<time>.log` (via `chrono::Local::now()`) listing every
+removed file's size, name, and source folder, grouped by category, plus any failures. Called from
+`App::run_clean` right after `clean()`; the returned path is stored in `App.report_path` and shown
+on the Done screen. This runs in dry-run mode too (clearly marked "DRY RUN" in the file) so the
+report format can be previewed without touching real files. `TrashedItem.kept_counterpart` carries
+`Batch.keep` through to the report for duplicate removals, so the log shows the full path of the
+copy that was kept right under the full path of the one that was trashed — never just the one side.
+
+### TUI (`src/tui/`)
+State machine: `Scanning → Results → Confirm → Done` (`app.rs::Screen`). The scan runs on a
+background thread (`tui/mod.rs::spawn_scan`); the UI thread polls a non-blocking `mpsc::Receiver`
+each redraw and a 100ms `event::poll` timeout drives the spinner tick. `App::rows` is a flattened
+`Vec<Row>` (`Header(Category)` | `Item(batch_index)`) rebuilt by `rebuild_rows()` whenever selection
+or collapse state changes — this is what the cursor moves over and what `render.rs` draws via a
+`ratatui::widgets::ListState` (required for the list to auto-scroll with the cursor; rendering a
+plain `List` without `ListState` will *not* scroll and the cursor will silently run off-screen).
+`render.rs`'s Confirm/Done screens reserve a fixed-height footer chunk for the always-visible
+prompt and truncate the scrollable body with "...and N more" rather than letting a long selection
+push the y/n prompt off-screen. For `Category::Duplicates` batches specifically, the Confirm
+screen's `duplicate_block` closure renders the *full* absolute path of `Batch.keep` and of every
+item being removed (capped at 8 paths per batch, with a "...and N more copies" line) instead of
+the abbreviated `~/...` label used elsewhere — a delete confirmation needs the real path, not a
+shortened one. The body-truncation loop always renders the first selected batch in full even if
+it alone exceeds the line budget, so a single duplicate group with many copies can't make the
+screen render nothing.
+
+## Safety constraints (do not relax without being asked)
+- Scanning is `$HOME`-only; no sudo/system paths.
+- Deletion is always via `trash::delete` — never `std::fs::remove_dir_all`/`remove_file`.
+- `.git` directories are reported (size shown, `git gc` suggested) but `Category::is_low_risk()`
+  must keep returning `false` for `DevKind::GitRepo` so "select all safe" never grabs them.
+- Duplicate detection must keep the byte-level `verify_identical_subgroups` step — do not "optimize"
+  this back down to hash-only comparison.
