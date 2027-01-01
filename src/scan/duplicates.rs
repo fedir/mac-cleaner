@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::fs::File;
+use std::fs::{File, Metadata};
 use std::io::{self, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -9,7 +9,9 @@ use rayon::prelude::*;
 use walkdir::WalkDir;
 
 use crate::model::{Batch, Candidate, Category};
-use crate::util::last_accessed;
+use crate::util::is_package_dir;
+
+use super::dev_clutter::classify;
 
 /// User-content directories worth de-duplicating. Scoped deliberately (rather than the whole
 /// home dir) because hashing every file on disk would be far too slow for an interactive scan.
@@ -17,6 +19,37 @@ const SCOPE_DIRS: &[&str] = &["Downloads", "Desktop", "Documents", "Pictures", "
 
 /// Scope for the standalone "Downloads duplicates" mode.
 const DOWNLOADS_ONLY: &[&str] = &["Downloads"];
+
+/// A file found by the walk. Timestamps are captured here, before hashing opens the file, since
+/// reading it can update its access time.
+#[derive(Debug, Clone)]
+struct FoundFile {
+    path: PathBuf,
+    size: u64,
+    modified: Option<SystemTime>,
+    created: Option<SystemTime>,
+    accessed: Option<SystemTime>,
+}
+
+impl FoundFile {
+    fn new(path: PathBuf, meta: &Metadata) -> Self {
+        FoundFile {
+            path,
+            size: meta.len(),
+            modified: meta.modified().ok(),
+            created: meta.created().ok(),
+            accessed: meta.accessed().ok(),
+        }
+    }
+}
+
+/// Directories whose files must not be treated as loose user content: macOS packages (e.g. a
+/// Photos library), git checkouts, and dev clutter such as `node_modules`. Identical files in
+/// there are normal, and removing one breaks whatever owns the directory.
+fn is_managed_dir(path: &Path) -> bool {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    is_package_dir(path) || path.join(".git").exists() || classify(&name, path).is_some()
+}
 
 fn hash_file(path: &Path) -> io::Result<blake3::Hash> {
     let mut hasher = blake3::Hasher::new();
@@ -55,15 +88,13 @@ fn files_identical(a: &Path, b: &Path) -> io::Result<bool> {
 /// Splits a same-hash group into subgroups of files that are actually byte-identical. In the
 /// overwhelming common case this returns a single subgroup containing everything; it only
 /// produces more than one if a hash collision was filtering false positives.
-fn verify_identical_subgroups(
-    files: Vec<(PathBuf, u64, Option<SystemTime>)>,
-) -> Vec<Vec<(PathBuf, u64, Option<SystemTime>)>> {
+fn verify_identical_subgroups(files: Vec<FoundFile>) -> Vec<Vec<FoundFile>> {
     let mut remaining = files;
     let mut subgroups = Vec::new();
     while let Some(representative) = remaining.first().cloned() {
         let (matched, rest): (Vec<_>, Vec<_>) = remaining
             .into_iter()
-            .partition(|f| files_identical(&representative.0, &f.0).unwrap_or(false));
+            .partition(|f| files_identical(&representative.path, &f.path).unwrap_or(false));
         subgroups.push(matched);
         remaining = rest;
     }
@@ -87,14 +118,17 @@ pub fn scan_downloads_duplicates(home: &Path) -> Vec<Batch> {
 }
 
 fn scan_duplicates_in(home: &Path, scope_dirs: &[&str]) -> Vec<Batch> {
-    let mut by_size: HashMap<u64, Vec<PathBuf>> = HashMap::new();
+    let mut by_size: HashMap<u64, Vec<FoundFile>> = HashMap::new();
 
     for scope in scope_dirs {
         let root = home.join(scope);
         if !root.is_dir() {
             continue;
         }
-        for entry in WalkDir::new(&root).into_iter().filter_map(|e| e.ok()) {
+        let walker = WalkDir::new(&root).into_iter().filter_entry(|e| {
+            e.depth() == 0 || !e.file_type().is_dir() || !is_managed_dir(e.path())
+        });
+        for entry in walker.filter_map(|e| e.ok()) {
             if !entry.file_type().is_file() {
                 continue;
             }
@@ -105,34 +139,23 @@ fn scan_duplicates_in(home: &Path, scope_dirs: &[&str]) -> Vec<Batch> {
             by_size
                 .entry(meta.len())
                 .or_default()
-                .push(entry.path().to_path_buf());
+                .push(FoundFile::new(entry.path().to_path_buf(), &meta));
         }
     }
 
     // Only hash files that share a size with at least one other file — true duplicates must match size first.
-    let candidate_groups: Vec<(u64, Vec<PathBuf>)> = by_size
-        .into_iter()
-        .filter(|(_, paths)| paths.len() > 1)
-        .collect();
-
-    let hashed: Vec<(blake3::Hash, u64, PathBuf)> = candidate_groups
+    let hashed: Vec<(blake3::Hash, FoundFile)> = by_size
+        .into_values()
+        .filter(|files| files.len() > 1)
+        .flatten()
+        .collect::<Vec<_>>()
         .into_par_iter()
-        .flat_map(|(size, paths)| {
-            paths
-                .into_par_iter()
-                .filter_map(move |p| hash_file(&p).ok().map(|h| (h, size, p)))
-                .collect::<Vec<_>>()
-        })
+        .filter_map(|f| hash_file(&f.path).ok().map(|h| (h, f)))
         .collect();
 
-    let mut by_hash: HashMap<blake3::Hash, Vec<(PathBuf, u64, Option<SystemTime>)>> =
-        HashMap::new();
-    for (hash, size, path) in hashed {
-        let accessed = last_accessed(&path);
-        by_hash
-            .entry(hash)
-            .or_default()
-            .push((path, size, accessed));
+    let mut by_hash: HashMap<blake3::Hash, Vec<FoundFile>> = HashMap::new();
+    for (hash, file) in hashed {
+        by_hash.entry(hash).or_default().push(file);
     }
 
     by_hash
@@ -145,19 +168,27 @@ fn scan_duplicates_in(home: &Path, scope_dirs: &[&str]) -> Vec<Batch> {
         .collect()
 }
 
-/// Picks the copy to keep (the oldest by modified/accessed time) and turns the rest into a
+/// Picks the copy to keep (the oldest by modified, then created time) and turns the rest into a
 /// `Batch` of deletable duplicates. Split out from `scan_duplicates` so the grouping logic can
 /// be unit-tested without touching the filesystem.
-fn build_duplicate_batch(home: &Path, mut files: Vec<(PathBuf, u64, Option<SystemTime>)>) -> Batch {
-    files.sort_by_key(|f| f.2);
-    let (keep_path, size, _) = files[0].clone();
+fn build_duplicate_batch(home: &Path, mut files: Vec<FoundFile>) -> Batch {
+    // Copies often share timestamps; the shortest name then wins, so "a.txt" beats "a (1).txt".
+    files.sort_by(|a, b| {
+        let key = |f: &FoundFile| (f.modified, f.created, f.path.as_os_str().len());
+        key(a).cmp(&key(b)).then_with(|| a.path.cmp(&b.path))
+    });
+    let FoundFile {
+        path: keep_path,
+        size,
+        ..
+    } = files[0].clone();
     let dupes: Vec<Candidate> = files[1..]
         .iter()
-        .map(|(p, s, a)| Candidate {
-            path: p.clone(),
-            size: *s,
+        .map(|f| Candidate {
+            path: f.path.clone(),
+            size: f.size,
             is_dir: false,
-            last_accessed: *a,
+            last_accessed: f.accessed,
         })
         .collect();
     let name = keep_path
@@ -167,9 +198,10 @@ fn build_duplicate_batch(home: &Path, mut files: Vec<(PathBuf, u64, Option<Syste
     Batch {
         category: Category::Duplicates,
         label: format!(
-            "{} ({} duplicate copies, {} each, keeping {})",
+            "{} ({} duplicate {}, {} each, keeping {})",
             name,
             dupes.len(),
+            if dupes.len() == 1 { "copy" } else { "copies" },
             format_size(size, BINARY),
             display_path(home, &keep_path)
         ),
@@ -177,6 +209,7 @@ fn build_duplicate_batch(home: &Path, mut files: Vec<(PathBuf, u64, Option<Syste
         keep: Some(keep_path),
         selected: false,
         note: None,
+        irreplaceable: false,
     }
 }
 
@@ -185,26 +218,44 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
+    fn found(
+        path: impl Into<PathBuf>,
+        modified: Option<SystemTime>,
+        accessed: Option<SystemTime>,
+    ) -> FoundFile {
+        FoundFile {
+            path: path.into(),
+            size: 100,
+            modified,
+            created: modified,
+            accessed,
+        }
+    }
+
+    #[test]
+    fn equal_timestamps_keep_the_shortest_name() {
+        let time = Some(SystemTime::now());
+        let files = vec![
+            found("/home/user/Downloads/a (1).txt", time, time),
+            found("/home/user/Downloads/a.txt", time, time),
+        ];
+        let batch = build_duplicate_batch(Path::new("/home/user"), files);
+        assert_eq!(
+            batch.keep,
+            Some(PathBuf::from("/home/user/Downloads/a.txt"))
+        );
+    }
+
     #[test]
     fn keeps_oldest_copy() {
         let home = PathBuf::from("/home/user");
         let now = SystemTime::now();
+        let hours_ago = |h: u64| Some(now - Duration::from_secs(h * 3600));
+        // Access times run opposite to modification times: they must not affect the choice.
         let files = vec![
-            (
-                PathBuf::from("/home/user/Downloads/old.zip"),
-                100,
-                Some(now - Duration::from_secs(3600)),
-            ),
-            (
-                PathBuf::from("/home/user/Downloads/new.zip"),
-                100,
-                Some(now),
-            ),
-            (
-                PathBuf::from("/home/user/Downloads/older.zip"),
-                100,
-                Some(now - Duration::from_secs(7200)),
-            ),
+            found("/home/user/Downloads/old.zip", hours_ago(1), hours_ago(2)),
+            found("/home/user/Downloads/new.zip", hours_ago(0), hours_ago(3)),
+            found("/home/user/Downloads/older.zip", hours_ago(2), hours_ago(1)),
         ];
 
         let batch = build_duplicate_batch(&home, files);
@@ -263,9 +314,9 @@ mod tests {
         let c = TempFile::new("collide-c", b"content-c");
 
         let files = vec![
-            (a.0.clone(), 9, None),
-            (b.0.clone(), 9, None),
-            (c.0.clone(), 9, None),
+            found(a.0.clone(), None, None),
+            found(b.0.clone(), None, None),
+            found(c.0.clone(), None, None),
         ];
         let subgroups = verify_identical_subgroups(files);
 
@@ -292,6 +343,23 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn managed_directories_are_not_searched() {
+        let home = TempDir::new("managed");
+        for dir in [
+            "Pictures/Photos Library.photoslibrary/originals",
+            "Documents/app/node_modules/pkg",
+            "Documents/checkout/src",
+            "Documents/checkout/.git",
+        ] {
+            let dir = home.0.join(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("a"), b"same content").unwrap();
+            std::fs::write(dir.join("b"), b"same content").unwrap();
+        }
+        assert!(scan_duplicates(&home.0).is_empty());
     }
 
     #[test]

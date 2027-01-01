@@ -1,11 +1,11 @@
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use rayon::prelude::*;
-
+use crate::cleaner::REPORT_DIR;
 use crate::model::{Batch, Candidate, Category};
-use crate::util::{dir_size, last_accessed};
+use crate::util::{dir_sizes, last_accessed};
 
 /// Each immediate child of `dir` becomes its own candidate batch, labeled by its filename.
 fn list_children(dir: &Path) -> Vec<PathBuf> {
@@ -33,8 +33,8 @@ fn make_batch(
     label: String,
     path: PathBuf,
     note: Option<String>,
+    size: u64,
 ) -> Option<Batch> {
-    let size = dir_size(&path);
     if size == 0 {
         return None;
     }
@@ -51,6 +51,7 @@ fn make_batch(
         keep: None,
         selected: false,
         note,
+        irreplaceable: false,
     })
 }
 
@@ -65,7 +66,11 @@ pub fn scan_cache_logs(home: &Path) -> Vec<Batch> {
             .to_string();
         targets.push((format!("App cache — {name}"), child, None));
     }
+    let own_reports = home.join(REPORT_DIR);
     for child in list_children(&home.join("Library/Logs")) {
+        if child == own_reports {
+            continue;
+        }
         let name = child
             .file_name()
             .unwrap_or_default()
@@ -83,7 +88,7 @@ pub fn scan_cache_logs(home: &Path) -> Vec<Batch> {
     let xcode_archives = home.join("Library/Developer/Xcode/Archives");
     targets.push((
         "Xcode Archives".to_string(),
-        xcode_archives,
+        xcode_archives.clone(),
         Some(
             "Old app archives — check you don't need them for re-submission before deleting."
                 .to_string(),
@@ -113,7 +118,8 @@ pub fn scan_cache_logs(home: &Path) -> Vec<Batch> {
 
     let npm_cache = home.join(".npm/_cacache");
     targets.push(("npm cache".to_string(), npm_cache, None));
-    let pnpm_store = home.join("Library/pnpm");
+    // Only the store: the parent is PNPM_HOME, which holds pnpm itself and global packages.
+    let pnpm_store = home.join("Library/pnpm/store");
     targets.push(("pnpm store".to_string(), pnpm_store, None));
     let yarn_cache = home.join("Library/Caches/Yarn");
     targets.push(("Yarn cache".to_string(), yarn_cache, None));
@@ -122,15 +128,116 @@ pub fn scan_cache_logs(home: &Path) -> Vec<Batch> {
         targets.push(("Homebrew cache".to_string(), brew_cache, None));
     }
 
-    let trash = home.join(".Trash");
-    targets.push((
-        "Trash (already deleted files)".to_string(),
-        trash,
-        Some("Emptying this permanently deletes what's already in the Trash.".to_string()),
-    ));
+    // Yarn's and Homebrew's caches normally live in ~/Library/Caches, so they are found twice.
+    // Walk in reverse to keep the later, specifically labeled entry.
+    let mut seen = HashSet::new();
+    targets.reverse();
+    targets.retain(|(_, path, _)| {
+        seen.insert(fs::canonicalize(path).unwrap_or_else(|_| path.clone()))
+    });
+
+    let paths: Vec<&Path> = targets.iter().map(|(_, path, _)| path.as_path()).collect();
+    let sizes = dir_sizes(&paths);
 
     targets
-        .into_par_iter()
-        .filter_map(|(label, path, note)| make_batch(Category::CacheLogs, label, path, note))
+        .into_iter()
+        .zip(sizes)
+        .filter_map(|((label, path, note), size)| {
+            let irreplaceable = path == xcode_archives || path.starts_with(&ios_backups);
+            make_batch(Category::CacheLogs, label, path, note, size)
+                .map(|b| Batch { irreplaceable, ..b })
+        })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TempHome(PathBuf);
+
+    impl TempHome {
+        /// Creates a home directory containing a small file at each of the given relative paths.
+        fn new(name: &str, files: &[&str]) -> Self {
+            let root = std::env::temp_dir().join(format!(
+                "mac-cleaner-test-categories-{name}-{}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&root);
+            for file in files {
+                let path = root.join(file);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, b"data").unwrap();
+            }
+            TempHome(root)
+        }
+
+        fn find(&self, batches: &[Batch], rel: &str) -> Vec<Batch> {
+            let path = self.0.join(rel);
+            batches
+                .iter()
+                .filter(|b| b.items[0].path == path)
+                .cloned()
+                .collect()
+        }
+    }
+
+    impl Drop for TempHome {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn pnpm_home_itself_is_not_offered() {
+        let home = TempHome::new("pnpm", &["Library/pnpm/pnpm", "Library/pnpm/store/v3/x"]);
+        let batches = scan_cache_logs(&home.0);
+        assert!(home.find(&batches, "Library/pnpm").is_empty());
+        assert_eq!(home.find(&batches, "Library/pnpm/store").len(), 1);
+    }
+
+    #[test]
+    fn trash_is_not_offered() {
+        let home = TempHome::new("trash", &[".Trash/x"]);
+        let batches = scan_cache_logs(&home.0);
+        assert!(home.find(&batches, ".Trash").is_empty());
+    }
+
+    #[test]
+    fn cache_with_its_own_entry_is_listed_once() {
+        let home = TempHome::new("yarn", &["Library/Caches/Yarn/x"]);
+        let found = home.find(&scan_cache_logs(&home.0), "Library/Caches/Yarn");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].label, "Yarn cache");
+    }
+
+    #[test]
+    fn own_reports_are_not_offered() {
+        let home = TempHome::new(
+            "reports",
+            &["Library/Logs/mac-cleaner/x", "Library/Logs/other/x"],
+        );
+        let batches = scan_cache_logs(&home.0);
+        assert!(home.find(&batches, REPORT_DIR).is_empty());
+        assert_eq!(home.find(&batches, "Library/Logs/other").len(), 1);
+    }
+
+    #[test]
+    fn backups_and_archives_are_not_low_risk() {
+        let backup = "Library/Application Support/MobileSync/Backup/device";
+        let archives = "Library/Developer/Xcode/Archives";
+        let derived = "Library/Developer/Xcode/DerivedData";
+        let home = TempHome::new(
+            "risk",
+            &[
+                &format!("{backup}/x"),
+                &format!("{archives}/x"),
+                &format!("{derived}/x"),
+            ],
+        );
+        let batches = scan_cache_logs(&home.0);
+        assert!(!home.find(&batches, backup)[0].is_low_risk());
+        assert!(!home.find(&batches, archives)[0].is_low_risk());
+        assert!(home.find(&batches, derived)[0].is_low_risk());
+    }
 }

@@ -68,11 +68,24 @@ pub struct Batch {
     pub keep: Option<PathBuf>,
     pub selected: bool,
     pub note: Option<String>,
+    /// Contents can't be regenerated (e.g. device backups), so "select all safe" must skip it even
+    /// when its category is otherwise low risk.
+    pub irreplaceable: bool,
 }
 
 impl Batch {
     pub fn total_size(&self) -> u64 {
         self.items.iter().map(|c| c.size).sum()
+    }
+
+    /// Whether this batch can be selected at all. `.git` directories are only ever reported.
+    pub fn is_deletable(&self) -> bool {
+        self.category != Category::DevClutter(DevKind::GitRepo)
+    }
+
+    /// Whether "select all safe" may pick this batch.
+    pub fn is_low_risk(&self) -> bool {
+        self.category.is_low_risk() && !self.irreplaceable
     }
 }
 
@@ -98,8 +111,25 @@ mod tests {
             keep: None,
             selected: false,
             note: None,
+            irreplaceable: false,
         };
         assert_eq!(batch.total_size(), 350);
+    }
+
+    #[test]
+    fn irreplaceable_batch_is_not_low_risk() {
+        let mut batch = Batch {
+            category: Category::CacheLogs,
+            label: "test".into(),
+            items: vec![candidate(100)],
+            keep: None,
+            selected: false,
+            note: None,
+            irreplaceable: false,
+        };
+        assert!(batch.is_low_risk());
+        batch.irreplaceable = true;
+        assert!(!batch.is_low_risk());
     }
 
     #[test]

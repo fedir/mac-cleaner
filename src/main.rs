@@ -7,7 +7,6 @@ mod util;
 use clap::Parser;
 use humansize::{format_size, BINARY};
 
-use model::Batch;
 use tui::ScanMode;
 
 #[derive(Parser, Debug)]
@@ -40,22 +39,7 @@ fn main() -> anyhow::Result<()> {
     };
 
     if cli.plain {
-        let mut batches: Vec<Batch> = match mode {
-            ScanMode::Full => {
-                let mut batches: Vec<Batch> = Vec::new();
-                batches.extend(scan::scan_cache_logs(&home));
-                batches.extend(scan::scan_dev_clutter(&home));
-
-                let claimed: std::collections::HashSet<std::path::PathBuf> = batches
-                    .iter()
-                    .flat_map(|b| b.items.iter().map(|c| c.path.clone()))
-                    .collect();
-                batches.extend(scan::scan_large_files(&home, &claimed));
-                batches.extend(scan::scan_duplicates(&home));
-                batches
-            }
-            ScanMode::DownloadsDuplicatesOnly => scan::scan_downloads_duplicates(&home),
-        };
+        let mut batches = tui::run_scan(&home, mode);
 
         batches.sort_by_key(|b| std::cmp::Reverse(b.total_size()));
 

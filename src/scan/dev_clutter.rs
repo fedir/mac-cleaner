@@ -1,34 +1,7 @@
 use std::path::{Path, PathBuf};
 
-use rayon::prelude::*;
-use walkdir::WalkDir;
-
 use crate::model::{Batch, Candidate, DevKind};
-use crate::util::{dir_size, last_accessed};
-
-/// Top-level directories under $HOME that are never worth descending into when looking for dev
-/// clutter: already covered by the cache/log scan, huge and irrelevant, or tool/editor install
-/// directories whose internal `node_modules`/`dist` folders are not safe to suggest deleting
-/// (e.g. removing `~/.nvm/.../node_modules` breaks npm itself).
-const SKIP_TOP_LEVEL: &[&str] = &[
-    "Library",
-    ".Trash",
-    "Pictures",
-    "Music",
-    "Movies",
-    ".nvm",
-    ".npm",
-    ".cargo",
-    ".rustup",
-    ".volta",
-    ".asdf",
-    ".pyenv",
-    ".rbenv",
-    ".gem",
-    ".cache",
-    ".vscode",
-    ".vscode-server",
-];
+use crate::util::{dir_sizes, last_accessed};
 
 fn sibling_exists(dir: &Path, filename: &str) -> bool {
     dir.parent().is_some_and(|p| p.join(filename).is_file())
@@ -40,7 +13,7 @@ fn is_python_venv(dir: &Path) -> bool {
 
 /// Classify a directory entry name as dev clutter, if applicable. Returns `None` if the
 /// directory should just be walked into normally (not a match, not a reason to prune).
-fn classify(name: &str, path: &Path) -> Option<DevKind> {
+pub(super) fn classify(name: &str, path: &Path) -> Option<DevKind> {
     match name {
         "node_modules" => Some(DevKind::NodeModules),
         "target" if sibling_exists(path, "Cargo.toml") => Some(DevKind::RustTarget),
@@ -78,39 +51,15 @@ fn display_path(home: &Path, path: &Path) -> String {
         .unwrap_or_else(|_| path.display().to_string())
 }
 
-pub fn scan_dev_clutter(home: &Path) -> Vec<Batch> {
-    let mut matches: Vec<(DevKind, PathBuf)> = Vec::new();
+/// Turns the clutter directories found by `walk_home` into batches.
+pub fn clutter_batches(home: &Path, clutter: Vec<(DevKind, PathBuf)>) -> Vec<Batch> {
+    let paths: Vec<&Path> = clutter.iter().map(|(_, path)| path.as_path()).collect();
+    let sizes = dir_sizes(&paths);
 
-    let walker = WalkDir::new(home)
-        .min_depth(1)
+    clutter
         .into_iter()
-        .filter_entry(|e| {
-            if e.depth() == 1 {
-                let name = e.file_name().to_string_lossy();
-                if SKIP_TOP_LEVEL.contains(&name.as_ref()) {
-                    return false;
-                }
-            }
-            true
-        });
-
-    let mut it = walker;
-    while let Some(entry) = it.next() {
-        let Ok(entry) = entry else { continue };
-        if !entry.file_type().is_dir() {
-            continue;
-        }
-        let name = entry.file_name().to_string_lossy().to_string();
-        if let Some(kind) = classify(&name, entry.path()) {
-            matches.push((kind, entry.path().to_path_buf()));
-            it.skip_current_dir();
-        }
-    }
-
-    matches
-        .into_par_iter()
-        .map(|(kind, path)| {
-            let size = dir_size(&path);
+        .zip(sizes)
+        .map(|((kind, path), size)| {
             let root = project_root(&path);
             let project_name = root
                 .file_name()
@@ -136,6 +85,7 @@ pub fn scan_dev_clutter(home: &Path) -> Vec<Batch> {
                 keep: None,
                 selected: false,
                 note,
+                irreplaceable: false,
             }
         })
         .filter(|b| b.total_size() > 0)
