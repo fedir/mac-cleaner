@@ -7,6 +7,7 @@ pub mod categories;
 pub mod dev_clutter;
 pub mod duplicates;
 pub mod large_files;
+pub mod walk;
 
 pub use duplicates::scan_downloads_duplicates;
 
@@ -19,12 +20,15 @@ fn item_paths(batches: &[Batch]) -> HashSet<PathBuf> {
 
 /// Runs every scanner, making sure no path is offered by more than one of them.
 pub fn scan_all(home: &Path) -> Vec<Batch> {
-    let mut batches = categories::scan_cache_logs(home);
-    batches.extend(dev_clutter::scan_dev_clutter(home));
+    let (mut batches, found) = rayon::join(
+        || categories::scan_cache_logs(home),
+        || walk::walk_home(home),
+    );
+    batches.extend(dev_clutter::clutter_batches(home, found.clutter));
 
-    // Large files are scanned before duplicates because hashing can update access times, which
-    // the "not accessed in N days" note relies on.
-    let mut large = large_files::scan_large_files(home, &item_paths(&batches));
+    // The walk recorded access times before the duplicate scan, because hashing can update them and
+    // the "not accessed in N days" note relies on them.
+    let mut large = large_files::large_file_batches(home, found.large, &item_paths(&batches));
     let duplicates = duplicates::scan_duplicates(home);
     let redundant = item_paths(&duplicates);
     large.retain(|b| !b.items.iter().any(|c| redundant.contains(&c.path)));

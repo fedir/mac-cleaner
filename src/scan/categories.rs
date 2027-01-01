@@ -3,11 +3,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use rayon::prelude::*;
-
 use crate::cleaner::REPORT_DIR;
 use crate::model::{Batch, Candidate, Category};
-use crate::util::{dir_size, last_accessed};
+use crate::util::{dir_sizes, last_accessed};
 
 /// Each immediate child of `dir` becomes its own candidate batch, labeled by its filename.
 fn list_children(dir: &Path) -> Vec<PathBuf> {
@@ -35,8 +33,8 @@ fn make_batch(
     label: String,
     path: PathBuf,
     note: Option<String>,
+    size: u64,
 ) -> Option<Batch> {
-    let size = dir_size(&path);
     if size == 0 {
         return None;
     }
@@ -138,11 +136,16 @@ pub fn scan_cache_logs(home: &Path) -> Vec<Batch> {
         seen.insert(fs::canonicalize(path).unwrap_or_else(|_| path.clone()))
     });
 
+    let paths: Vec<&Path> = targets.iter().map(|(_, path, _)| path.as_path()).collect();
+    let sizes = dir_sizes(&paths);
+
     targets
-        .into_par_iter()
-        .filter_map(|(label, path, note)| {
+        .into_iter()
+        .zip(sizes)
+        .filter_map(|((label, path, note), size)| {
             let irreplaceable = path == xcode_archives || path.starts_with(&ios_backups);
-            make_batch(Category::CacheLogs, label, path, note).map(|b| Batch { irreplaceable, ..b })
+            make_batch(Category::CacheLogs, label, path, note, size)
+                .map(|b| Batch { irreplaceable, ..b })
         })
         .collect()
 }
