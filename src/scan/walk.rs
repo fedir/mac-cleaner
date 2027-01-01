@@ -1,11 +1,12 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 
 use rayon::Scope;
 
 use crate::model::{Candidate, DevKind};
-use crate::util::is_package_dir;
+use crate::util::{is_package_dir, DIRS_LISTED};
 
 use super::dev_clutter::classify;
 
@@ -66,6 +67,7 @@ fn visit<'s>(
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
+    DIRS_LISTED.fetch_add(1, Ordering::Relaxed);
     for entry in entries.flatten() {
         // Neither of these follows symlinks.
         let Ok(file_type) = entry.file_type() else {

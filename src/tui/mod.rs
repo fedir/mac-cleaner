@@ -1,8 +1,11 @@
 mod app;
+mod art;
 mod render;
+mod theme;
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -20,6 +23,7 @@ use ratatui::Terminal;
 
 use crate::model::Batch;
 use crate::scan;
+use crate::util::DIRS_LISTED;
 
 use app::{App, Screen};
 
@@ -40,6 +44,7 @@ pub fn run_scan(home: &Path, mode: ScanMode) -> Vec<Batch> {
 }
 
 fn spawn_scan(home: PathBuf, mode: ScanMode) -> mpsc::Receiver<Vec<Batch>> {
+    DIRS_LISTED.store(0, Ordering::Relaxed);
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         let batches = run_scan(&home, mode);
@@ -92,7 +97,7 @@ fn run_app<B: ratatui::backend::Backend>(
         terminal.draw(|f| render::draw(f, &mut app))?;
 
         // Handle everything that is queued before redrawing: mouse capture reports every movement.
-        let mut wait = Duration::from_millis(100);
+        let mut wait = Duration::from_millis(if app.is_animating() { 40 } else { 100 });
         while !app.should_quit && event::poll(wait)? {
             match event::read()? {
                 Event::Key(key) => handle_key(&mut app, key, home, mode, &mut rx),

@@ -4,10 +4,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ratatui::layout::Rect;
-use ratatui::widgets::ListState;
 
 use crate::cleaner::{self, CleanResult};
 use crate::model::{Batch, Category};
@@ -54,8 +53,9 @@ pub struct App {
     pub collapsed: HashSet<Category>,
     pub rows: Vec<Row>,
     pub cursor: usize,
-    /// Kept between frames so the list only scrolls when the cursor reaches an edge.
-    pub list_state: ListState,
+    /// First visible row. Kept between frames so the list only scrolls when the cursor reaches an
+    /// edge.
+    pub offset: usize,
     /// Where the result rows were last drawn, for mouse clicks.
     pub list_area: Rect,
     /// Rows visible in the current list or text, for paging.
@@ -70,10 +70,15 @@ pub struct App {
     pub clean_total: usize,
     pub scan_started: Instant,
     pub dry_run: bool,
+    /// When the last cleanup finished, for the closing animation.
+    pub finished_at: Option<Instant>,
     pub done_summary: Option<CleanResult>,
     pub report_path: Option<PathBuf>,
     pub should_quit: bool,
 }
+
+/// How long the animation on the Done screen lasts.
+pub const CELEBRATION: Duration = Duration::from_secs(4);
 
 const SPINNER: &[char] = &['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
@@ -87,7 +92,7 @@ impl App {
             collapsed: HashSet::new(),
             rows: Vec::new(),
             cursor: 0,
-            list_state: ListState::default(),
+            offset: 0,
             list_area: Rect::default(),
             page: 1,
             scroll: 0,
@@ -97,9 +102,26 @@ impl App {
             clean_total: 0,
             scan_started: Instant::now(),
             dry_run,
+            finished_at: None,
             done_summary: None,
             report_path: None,
             should_quit: false,
+        }
+    }
+
+    /// Scrolls the results just enough to show the cursor in a list of `height` rows.
+    pub fn scroll_to_cursor(&mut self, height: usize) {
+        let lowest = (self.cursor + 1).saturating_sub(height);
+        let last = self.rows.len().saturating_sub(height);
+        self.offset = self.offset.clamp(lowest, self.cursor.max(lowest)).min(last);
+    }
+
+    /// Whether the current screen is moving and needs frequent redraws.
+    pub fn is_animating(&self) -> bool {
+        match self.screen {
+            Screen::Scanning | Screen::Cleaning => true,
+            Screen::Done => self.finished_at.is_some_and(|t| t.elapsed() < CELEBRATION),
+            Screen::Results | Screen::Confirm => false,
         }
     }
 
@@ -280,7 +302,7 @@ impl App {
         if !self.list_area.contains((column, row).into()) {
             return;
         }
-        let index = self.list_state.offset() + usize::from(row - self.list_area.y);
+        let index = self.offset + usize::from(row - self.list_area.y);
         let Some(target) = self.rows.get(index).copied() else {
             return;
         };
@@ -382,6 +404,7 @@ impl App {
         }
         self.report_path = cleaner::write_report(&self.home, &result, self.dry_run).ok();
         self.done_summary = Some(result);
+        self.finished_at = Some(Instant::now());
         self.job = None;
         self.scroll = 0;
         self.screen = Screen::Done;
