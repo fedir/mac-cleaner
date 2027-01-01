@@ -72,14 +72,25 @@ It can be combined with `--dry-run` or `--plain`.
 | Key | Action |
 |-----|--------|
 | `↑`/`↓` or `j`/`k` | move cursor |
-| `Space` | toggle the highlighted item, or toggle every item in a category |
-| `Enter` | collapse/expand a category |
+| `PgUp`/`PgDn`, `Home`/`End` or `g`/`G` | move by a page, or to the first/last row |
+| `Tab`/`Shift+Tab` | next/previous category |
+| `Space` | toggle the highlighted item, or the whole category |
+| `Enter` | fold/unfold the category |
+| `←`/`→` or `h`/`l` | go to the category header and fold it / unfold it |
 | `a` | select all low-risk items (caches/logs + dev clutter, excluding `.git`, iOS backups and Xcode Archives) |
 | `c` | clear selection |
 | `d` | go to the confirmation screen |
-| `q` | quit |
+| `?` | show all keys |
+| `q` or `Ctrl+C` | quit |
 
-On the confirmation screen, `y` moves everything selected to the Trash, `n`/`Esc` goes back.
+The mouse works too: the wheel scrolls, and clicking a checkbox or fold arrow toggles it. Hold
+`Option` (iTerm2) or `Fn` (Terminal) to select text instead.
+
+Items marked `!` (iOS backups, Xcode Archives) can't be recreated, so they can only be selected one
+by one. The details pane shows the full path, last access and any warning for the highlighted row.
+
+The confirmation screen lists everything selected and scrolls with the same keys. `y` moves it all to
+the Trash, `n`/`Esc` goes back. While cleaning, `Esc` or `Ctrl+C` stops after the current item.
 
 ## Releasing
 

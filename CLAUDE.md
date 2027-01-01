@@ -94,29 +94,32 @@ report format can be previewed without touching real files. `TrashedItem.kept_co
 copy that was kept right under the full path of the one that was trashed — never just the one side.
 
 ### TUI (`src/tui/`)
-State machine: `Scanning → Results → Confirm → Done` (`app.rs::Screen`). The scan runs on a
-background thread (`tui/mod.rs::spawn_scan`); the UI thread polls a non-blocking `mpsc::Receiver`
-each redraw and a 100ms `event::poll` timeout drives the spinner tick. `App::rows` is a flattened
-`Vec<Row>` (`Header(Category)` | `Item(batch_index)`) rebuilt by `rebuild_rows()` whenever selection
-or collapse state changes — this is what the cursor moves over and what `render.rs` draws via a
-`ratatui::widgets::ListState` (required for the list to auto-scroll with the cursor; rendering a
-plain `List` without `ListState` will *not* scroll and the cursor will silently run off-screen).
-`render.rs`'s Confirm/Done screens reserve a fixed-height footer chunk for the always-visible
-prompt and truncate the scrollable body with "...and N more" rather than letting a long selection
-push the y/n prompt off-screen. For `Category::Duplicates` batches specifically, the Confirm
-screen's `duplicate_block` closure renders the *full* absolute path of `Batch.keep` and of every
-item being removed (capped at 8 paths per batch, with a "...and N more copies" line) instead of
-the abbreviated `~/...` label used elsewhere — a delete confirmation needs the real path, not a
-shortened one. The body-truncation loop always renders the first selected batch in full even if
-it alone exceeds the line budget, so a single duplicate group with many copies can't make the
-screen render nothing.
+State machine: `Scanning → Results → Confirm → Cleaning → Done` (`app.rs::Screen`). The scan
+(`tui/mod.rs::spawn_scan`) and the cleanup (`App::start_clean`, tracked by `CleanJob`) each run on a
+background thread; the UI thread polls their `mpsc::Receiver`s without blocking on each redraw, and a
+100ms `event::poll` timeout keeps the spinner moving. Queued events are drained before each redraw
+because mouse capture reports every movement. Stopping a cleanup makes `clean()`'s `proceed` callback
+return `false`, so the report still gets written. A dry run leaves the list and selection unchanged.
+
+`App::rows` is a flattened `Vec<Row>` (`Header(Category)` | `Item(batch_index)`) rebuilt by
+`rebuild_rows()` whenever the batches or collapse state change. `App::list_state` persists between
+frames so the list only scrolls when the cursor reaches an edge; `App::click` uses its offset and
+relies on the column layout in `render.rs::row`.
+
+Rendering takes `&mut App` only to record layout (`page`, `list_area`) and clamp `scroll`. Confirm and
+Done build pre-wrapped lines (`push_wrapped`) and share `draw_scrollable`; the prompt and key hints
+are outside the scrolled area, so they're always visible. Confirm must list every selected batch and,
+for duplicates, the *full* absolute path of `Batch.keep` and every item being removed: a delete
+confirmation needs the real path, not a shortened one. Key hints are ordered by importance because
+narrow terminals cut off the end. `render.rs` tests draw to a `TestBackend`.
 
 ## Safety constraints (do not relax without being asked)
 - Scanning is `$HOME`-only; no sudo/system paths.
 - Deletion is always via `trash::delete` — never `std::fs::remove_dir_all`/`remove_file`.
 - `.git` directories are reported (size shown, `git gc` suggested) but `Category::is_low_risk()`
   must keep returning `false` for `DevKind::GitRepo` so "select all safe" never grabs them.
-- `Batch.irreplaceable` items must stay out of "select all safe".
+- `.git` batches are never selectable (`Batch::is_deletable()`), and `clean()` ignores them.
+- `Batch.irreplaceable` items must stay out of "select all safe" and category toggles.
 - `clean()` must never trash the `keep` copy of a selected duplicate group.
 - Duplicate detection must keep the byte-level `verify_identical_subgroups` step — do not "optimize"
   this back down to hash-only comparison.
