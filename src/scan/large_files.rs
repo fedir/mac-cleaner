@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
 use crate::model::{Batch, Candidate, Category};
-use crate::util::{days_since, last_accessed};
+use crate::util::{days_since, is_package_dir, last_accessed};
 
 /// Top-level directories under $HOME never worth walking for "large files": already covered by
 /// the cache/log scan, or tool/editor install directories.
@@ -47,6 +47,9 @@ pub fn scan_large_files(home: &Path, claimed: &HashSet<PathBuf>) -> Vec<Batch> {
                 if SKIP_TOP_LEVEL.contains(&name.as_ref()) {
                     return false;
                 }
+            }
+            if e.file_type().is_dir() && is_package_dir(e.path()) {
+                return false;
             }
             !claimed.contains(e.path())
         });

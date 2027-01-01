@@ -33,3 +33,37 @@ pub fn days_since(time: SystemTime) -> u64 {
         .map(|d| d.as_secs() / 86_400)
         .unwrap_or(0)
 }
+
+/// Extensions of directories that macOS presents as a single file. Their internals belong to the
+/// owning app, and removing individual files from inside one can corrupt it.
+const PACKAGE_EXTENSIONS: &[&str] = &[
+    "app",
+    "aplibrary",
+    "band",
+    "bundle",
+    "fcpbundle",
+    "framework",
+    "imovielibrary",
+    "key",
+    "logicx",
+    "lrdata",
+    "lrlibrary",
+    "migratedphotolibrary",
+    "musiclibrary",
+    "numbers",
+    "pages",
+    "photolibrary",
+    "photoslibrary",
+    "rtfd",
+    "sparsebundle",
+    "theater",
+    "tvlibrary",
+    "xcodeproj",
+];
+
+/// Whether a directory with this path is a macOS package. Callers check that it is a directory.
+pub fn is_package_dir(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| PACKAGE_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+}

@@ -4,7 +4,7 @@ use rayon::prelude::*;
 use walkdir::WalkDir;
 
 use crate::model::{Batch, Candidate, DevKind};
-use crate::util::{dir_size, last_accessed};
+use crate::util::{dir_size, is_package_dir, last_accessed};
 
 /// Top-level directories under $HOME that are never worth descending into when looking for dev
 /// clutter: already covered by the cache/log scan, huge and irrelevant, or tool/editor install
@@ -40,7 +40,7 @@ fn is_python_venv(dir: &Path) -> bool {
 
 /// Classify a directory entry name as dev clutter, if applicable. Returns `None` if the
 /// directory should just be walked into normally (not a match, not a reason to prune).
-fn classify(name: &str, path: &Path) -> Option<DevKind> {
+pub(super) fn classify(name: &str, path: &Path) -> Option<DevKind> {
     match name {
         "node_modules" => Some(DevKind::NodeModules),
         "target" if sibling_exists(path, "Cargo.toml") => Some(DevKind::RustTarget),
@@ -90,6 +90,9 @@ pub fn scan_dev_clutter(home: &Path) -> Vec<Batch> {
                 if SKIP_TOP_LEVEL.contains(&name.as_ref()) {
                     return false;
                 }
+            }
+            if e.file_type().is_dir() && is_package_dir(e.path()) {
+                return false;
             }
             true
         });

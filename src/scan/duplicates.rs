@@ -9,7 +9,9 @@ use rayon::prelude::*;
 use walkdir::WalkDir;
 
 use crate::model::{Batch, Candidate, Category};
-use crate::util::last_accessed;
+use crate::util::{is_package_dir, last_accessed};
+
+use super::dev_clutter::classify;
 
 /// User-content directories worth de-duplicating. Scoped deliberately (rather than the whole
 /// home dir) because hashing every file on disk would be far too slow for an interactive scan.
@@ -17,6 +19,14 @@ const SCOPE_DIRS: &[&str] = &["Downloads", "Desktop", "Documents", "Pictures", "
 
 /// Scope for the standalone "Downloads duplicates" mode.
 const DOWNLOADS_ONLY: &[&str] = &["Downloads"];
+
+/// Directories whose files must not be treated as loose user content: macOS packages (e.g. a
+/// Photos library), git checkouts, and dev clutter such as `node_modules`. Identical files in
+/// there are normal, and removing one breaks whatever owns the directory.
+fn is_managed_dir(path: &Path) -> bool {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    is_package_dir(path) || path.join(".git").exists() || classify(&name, path).is_some()
+}
 
 fn hash_file(path: &Path) -> io::Result<blake3::Hash> {
     let mut hasher = blake3::Hasher::new();
@@ -94,7 +104,10 @@ fn scan_duplicates_in(home: &Path, scope_dirs: &[&str]) -> Vec<Batch> {
         if !root.is_dir() {
             continue;
         }
-        for entry in WalkDir::new(&root).into_iter().filter_map(|e| e.ok()) {
+        let walker = WalkDir::new(&root).into_iter().filter_entry(|e| {
+            e.depth() == 0 || !e.file_type().is_dir() || !is_managed_dir(e.path())
+        });
+        for entry in walker.filter_map(|e| e.ok()) {
             if !entry.file_type().is_file() {
                 continue;
             }
@@ -293,6 +306,23 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn managed_directories_are_not_searched() {
+        let home = TempDir::new("managed");
+        for dir in [
+            "Pictures/Photos Library.photoslibrary/originals",
+            "Documents/app/node_modules/pkg",
+            "Documents/checkout/src",
+            "Documents/checkout/.git",
+        ] {
+            let dir = home.0.join(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("a"), b"same content").unwrap();
+            std::fs::write(dir.join("b"), b"same content").unwrap();
+        }
+        assert!(scan_duplicates(&home.0).is_empty());
     }
 
     #[test]
