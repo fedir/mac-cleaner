@@ -15,8 +15,8 @@ jobs:
         target: [x86_64-apple-darwin, aarch64-apple-darwin]
     # Cross-compile both targets from one Apple Silicon runner instead of also depending on
     # macos-13 — that runner pool has shown multi-minute queue times, while Xcode's clang on
-    # macos-14 cross-compiles x86_64-apple-darwin natively without extra toolchain setup.
-    runs-on: macos-14
+    # macos-latest cross-compiles x86_64-apple-darwin natively without extra toolchain setup.
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
 
