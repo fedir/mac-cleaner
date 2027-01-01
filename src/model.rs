@@ -78,6 +78,11 @@ impl Batch {
         self.items.iter().map(|c| c.size).sum()
     }
 
+    /// Whether this batch can be selected at all. `.git` directories are only ever reported.
+    pub fn is_deletable(&self) -> bool {
+        self.category != Category::DevClutter(DevKind::GitRepo)
+    }
+
     /// Whether "select all safe" may pick this batch.
     pub fn is_low_risk(&self) -> bool {
         self.category.is_low_risk() && !self.irreplaceable

@@ -44,7 +44,7 @@ pub fn clean(batches: &[Batch], dry_run: bool) -> CleanResult {
         .filter_map(|b| b.keep.as_deref())
         .collect();
 
-    for batch in batches.iter().filter(|b| b.selected) {
+    for batch in batches.iter().filter(|b| b.selected && b.is_deletable()) {
         let category = batch.category.title();
         let keep_missing = batch.keep.as_ref().is_some_and(|k| !k.is_file());
         for item in &batch.items {
