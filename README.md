@@ -67,6 +67,9 @@ cargo run --release -- --downloads-duplicates  # standalone: only scan ~/Downloa
 for duplicate files inside `~/Downloads` — useful for a quick pass without waiting on a full scan.
 It can be combined with `--dry-run` or `--plain`.
 
+The interface paints its own dark background and uses 24-bit color where the terminal announces it
+(`COLORTERM`), with a 256-color fallback. Set `NO_COLOR=1` to turn colors off.
+
 ### Keybindings (Results screen)
 
 | Key | Action |
@@ -83,7 +86,7 @@ It can be combined with `--dry-run` or `--plain`.
 | `?` | show all keys |
 | `q` or `Ctrl+C` | quit |
 
-The mouse works too: the wheel scrolls, and clicking a checkbox or fold arrow toggles it. Hold
+The mouse works too: the wheel scrolls, and clicking a selection circle or fold arrow toggles it. Hold
 `Option` (iTerm2) or `Fn` (Terminal) to select text instead.
 
 Items marked `!` (iOS backups, Xcode Archives) can't be recreated, so they can only be selected one

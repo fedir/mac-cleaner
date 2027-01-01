@@ -102,8 +102,9 @@ because mouse capture reports every movement. Stopping a cleanup makes `clean()`
 return `false`, so the report still gets written. A dry run leaves the list and selection unchanged.
 
 `App::rows` is a flattened `Vec<Row>` (`Header(Category)` | `Item(batch_index)`) rebuilt by
-`rebuild_rows()` whenever the batches or collapse state change. `App::list_state` persists between
-frames so the list only scrolls when the cursor reaches an edge; `App::click` uses its offset and
+`rebuild_rows()` whenever the batches or collapse state change. `App::offset` persists between
+frames so the list only scrolls when the cursor reaches an edge (`scroll_to_cursor`), and only visible
+rows are built, since a scan can find many thousands; `App::click` uses its offset and
 relies on the column layout in `render.rs::row`.
 
 Rendering takes `&mut App` only to record layout (`page`, `list_area`) and clamp `scroll`. Confirm and
@@ -112,6 +113,12 @@ are outside the scrolled area, so they're always visible. Confirm must list ever
 for duplicates, the *full* absolute path of `Batch.keep` and every item being removed: a delete
 confirmation needs the real path, not a shortened one. Key hints are ordered by importance because
 narrow terminals cut off the end. `render.rs` tests draw to a `TestBackend`.
+
+All colors come from `theme.rs`, which falls back to the 256-color palette; don't use raw `Color`s
+elsewhere. State must stay readable without color (`NO_COLOR`), hence the `▌` cursor marker and the
+distinct ○/◐/● symbols. `art.rs` holds the block lettering. Animations derive from elapsed time, never
+from frame counts, and run only while `App::is_animating()` raises the redraw rate. Confetti only fills
+blank cells and only follows a real cleanup. `util::DIRS_LISTED` feeds the scan screen's live count.
 
 ## Safety constraints (do not relax without being asked)
 - Scanning is `$HOME`-only; no sudo/system paths.
