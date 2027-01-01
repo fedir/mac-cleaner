@@ -114,7 +114,8 @@ pub fn scan_cache_logs(home: &Path) -> Vec<Batch> {
 
     let npm_cache = home.join(".npm/_cacache");
     targets.push(("npm cache".to_string(), npm_cache, None));
-    let pnpm_store = home.join("Library/pnpm");
+    // Only the store: the parent is PNPM_HOME, which holds pnpm itself and global packages.
+    let pnpm_store = home.join("Library/pnpm/store");
     targets.push(("pnpm store".to_string(), pnpm_store, None));
     let yarn_cache = home.join("Library/Caches/Yarn");
     targets.push(("Yarn cache".to_string(), yarn_cache, None));
@@ -175,6 +176,14 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn pnpm_home_itself_is_not_offered() {
+        let home = TempHome::new("pnpm", &["Library/pnpm/pnpm", "Library/pnpm/store/v3/x"]);
+        let batches = scan_cache_logs(&home.0);
+        assert!(home.find(&batches, "Library/pnpm").is_empty());
+        assert_eq!(home.find(&batches, "Library/pnpm/store").len(), 1);
     }
 
     #[test]
