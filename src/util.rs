@@ -1,9 +1,12 @@
 use std::fs;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::SystemTime;
 
 use rayon::Scope;
+
+/// Directories listed by the current scan, shown as live progress.
+pub static DIRS_LISTED: AtomicUsize = AtomicUsize::new(0);
 
 /// Total size of the files under each path (or of the file itself), in the same order as `paths`.
 /// Unreadable entries are skipped rather than failing the scan, and symlinks inside are not followed.
@@ -30,6 +33,7 @@ fn add_dir_size<'s>(scope: &Scope<'s>, dir: &Path, total: &'s AtomicU64) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
+    DIRS_LISTED.fetch_add(1, Ordering::Relaxed);
     let mut files = 0;
     for entry in entries.flatten() {
         let Ok(file_type) = entry.file_type() else {

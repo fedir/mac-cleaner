@@ -9,6 +9,14 @@ An interactive terminal app for macOS that scans your home directory for typical
 space hogs and lets you review and clean them up in grouped batches before
 anything is touched.
 
+![mac-cleaner scanning, selecting and cleaning](docs/images/demo.gif)
+
+| Review | Confirm | Done |
+|--------|---------|------|
+| ![Results grouped by category with size bars](docs/images/results.png) | ![Confirmation listing every item, with full paths for duplicates](docs/images/confirm.png) | ![Summary of what was moved to the Trash](docs/images/done.png) |
+
+<sub>Recorded with demo data. Real scan times depend on your disk.</sub>
+
 ## What it finds
 
 - **Caches & Logs** — `~/Library/Caches/*`, `~/Library/Logs/*`, Xcode DerivedData/Archives,
@@ -67,6 +75,9 @@ cargo run --release -- --downloads-duplicates  # standalone: only scan ~/Downloa
 for duplicate files inside `~/Downloads` — useful for a quick pass without waiting on a full scan.
 It can be combined with `--dry-run` or `--plain`.
 
+The interface paints its own dark background and uses 24-bit color where the terminal announces it
+(`COLORTERM`), with a 256-color fallback. Set `NO_COLOR=1` to turn colors off.
+
 ### Keybindings (Results screen)
 
 | Key | Action |
@@ -83,7 +94,7 @@ It can be combined with `--dry-run` or `--plain`.
 | `?` | show all keys |
 | `q` or `Ctrl+C` | quit |
 
-The mouse works too: the wheel scrolls, and clicking a checkbox or fold arrow toggles it. Hold
+The mouse works too: the wheel scrolls, and clicking a selection circle or fold arrow toggles it. Hold
 `Option` (iTerm2) or `Fn` (Terminal) to select text instead.
 
 Items marked `!` (iOS backups, Xcode Archives) can't be recreated, so they can only be selected one
