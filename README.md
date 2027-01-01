@@ -9,6 +9,14 @@ An interactive terminal app for macOS that scans your home directory for typical
 space hogs and lets you review and clean them up in grouped batches before
 anything is touched.
 
+![mac-cleaner scanning, selecting and cleaning](docs/images/demo.gif)
+
+| Review | Confirm | Done |
+|--------|---------|------|
+| ![Results grouped by category with size bars](docs/images/results.png) | ![Confirmation listing every item, with full paths for duplicates](docs/images/confirm.png) | ![Summary of what was moved to the Trash](docs/images/done.png) |
+
+<sub>Recorded with demo data. Real scan times depend on your disk.</sub>
+
 ## What it finds
 
 - **Caches & Logs** — `~/Library/Caches/*`, `~/Library/Logs/*`, Xcode DerivedData/Archives,
