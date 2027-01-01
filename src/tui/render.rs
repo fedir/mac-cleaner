@@ -218,7 +218,7 @@ fn draw_confirm(frame: &mut Frame, app: &App) {
     frame.render_widget(body, chunks[0]);
 
     let mut footer_lines = vec![Line::from(format!(
-        "Move {} selected item(s) to Trash, reclaiming {}?",
+        "Move {} selected item(s) ({}) to Trash?",
         app.selected_count(),
         format_size(app.selected_total(), BINARY)
     ))];
@@ -244,14 +244,10 @@ fn draw_done(frame: &mut Frame, app: &App) {
 
     let mut lines = Vec::new();
     if let Some(summary) = &app.done_summary {
-        let verb = if app.dry_run {
-            "Would reclaim"
-        } else {
-            "Reclaimed"
-        };
+        let verb = if app.dry_run { "Would move" } else { "Moved" };
         lines.push(Line::from(format!(
-            "{verb} {} across {} item(s).",
-            format_size(summary.bytes_reclaimed, BINARY),
+            "{verb} {} across {} item(s) to the Trash. Empty it in Finder to free the space.",
+            format_size(summary.bytes_trashed, BINARY),
             summary.trashed.len()
         )));
         if let Some(report_path) = &app.report_path {

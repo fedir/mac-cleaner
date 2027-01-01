@@ -19,7 +19,7 @@ pub struct TrashedItem {
 pub struct CleanResult {
     pub trashed: Vec<TrashedItem>,
     pub failed: Vec<(PathBuf, String)>,
-    pub bytes_reclaimed: u64,
+    pub bytes_trashed: u64,
 }
 
 /// Moves every item belonging to a selected batch to the Trash (never permanently deletes).
@@ -32,7 +32,7 @@ pub fn clean(batches: &[Batch], dry_run: bool) -> CleanResult {
     let mut result = CleanResult {
         trashed: Vec::new(),
         failed: Vec::new(),
-        bytes_reclaimed: 0,
+        bytes_trashed: 0,
     };
 
     let kept: HashSet<&Path> = batches
@@ -64,13 +64,13 @@ pub fn clean(batches: &[Batch], dry_run: bool) -> CleanResult {
             };
             if dry_run {
                 result.trashed.push(trashed_item());
-                result.bytes_reclaimed += item.size;
+                result.bytes_trashed += item.size;
                 continue;
             }
             match trash::delete(&item.path) {
                 Ok(()) => {
                     result.trashed.push(trashed_item());
-                    result.bytes_reclaimed += item.size;
+                    result.bytes_trashed += item.size;
                 }
                 Err(e) => result.failed.push((item.path.clone(), e.to_string())),
             }
@@ -101,8 +101,8 @@ pub fn write_report(home: &Path, result: &CleanResult, dry_run: bool) -> io::Res
         "Mode: files moved to the Trash (recoverable from Finder until emptied)\n"
     });
     out.push_str(&format!(
-        "Total: {} reclaimed across {} item(s)\n\n",
-        format_size(result.bytes_reclaimed, BINARY),
+        "Total: {} across {} item(s); disk space is freed once the Trash is emptied\n\n",
+        format_size(result.bytes_trashed, BINARY),
         result.trashed.len()
     ));
 
