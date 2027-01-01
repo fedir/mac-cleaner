@@ -29,17 +29,18 @@ Single binary crate. The pipeline is: **scan → model → TUI/cleaner**.
 ### Data model (`src/model.rs`)
 - `Candidate` — one filesystem path + its size, dir/file flag, last-accessed time.
 - `Category` — `CacheLogs`, `DevClutter(DevKind)`, `LargeOld`, `Duplicates`. `Category::is_low_risk()`
-  determines what the TUI's "select all safe" picks (caches/logs and dev clutter, but never `.git`,
-  never `LargeOld`/`Duplicates`).
+  is true for caches/logs and dev clutter, but never `.git`, never `LargeOld`/`Duplicates`.
 - `Batch` — a group of `Candidate`s presented and selected as one unit (e.g. all of one app's
   cache, or one set of duplicate copies). `Batch.keep` (duplicates only) marks the copy that is
   never offered for deletion. `Batch.note` carries warnings shown in the UI (e.g. "run `git gc`
-  instead of deleting").
+  instead of deleting"). `Batch.irreplaceable` marks iOS backups and Xcode Archives.
+  `Batch::is_low_risk()` combines it with the category and is what "select all safe" uses.
 
 ### Scanners (`src/scan/`)
 Four independent scanners, all scoped to `$HOME` only (no sudo/system paths), each returning `Vec<Batch>`:
 - `categories.rs` — known cache/log locations (`~/Library/Caches/*`, Xcode DerivedData, iOS
-  backups, package-manager caches, `~/.Trash`, etc.). One batch per discovered directory.
+  backups, package-manager caches, etc.). One batch per discovered directory, deduplicated by canonical
+  path. Skips the app's own reports. `~/.Trash` is left out: it can't be moved to the Trash.
 - `dev_clutter.rs` — walks `$HOME` looking for `node_modules`, `target/` (only if a sibling
   `Cargo.toml` exists), `build`/`dist`/`.next` (only if a sibling `package.json` exists),
   Python venvs (verified via `pyvenv.cfg`), `__pycache__`, and `.git`. Stops descending once it
@@ -56,12 +57,15 @@ Four independent scanners, all scoped to `$HOME` only (no sudo/system paths), ea
   and missed duplicates: group by file size → BLAKE3-hash files that share a size → byte-for-byte
   `files_identical` verification within each hash bucket via `verify_identical_subgroups` (guards
   against the theoretical case of a hash collision before anything is offered for deletion). The
-  oldest copy (by accessed/modified time) in a verified group is kept; the rest become the
-  batch's deletable items.
+  oldest copy (by modified, then created time; never access time, which hashing can change) in a
+  verified group is kept; the rest become the batch's deletable items. `is_managed_dir` prunes
+  macOS packages, git checkouts and dev clutter. The large-file and dev-clutter walks also prune
+  macOS packages (`util::is_package_dir`).
 
-`main.rs` runs `scan_cache_logs` → `scan_dev_clutter` → builds the `claimed` set from their
-candidates → `scan_large_files` → `scan_duplicates`, in that order — this order matters because of
-the `claimed`-set double-counting guard.
+`scan::scan_all` (used by both the TUI and `--plain`, via `tui::run_scan`) runs `scan_cache_logs` →
+`scan_dev_clutter` → builds the `claimed` set from their candidates → `scan_large_files` →
+`scan_duplicates`, then drops large files already offered as duplicates. The order matters: the
+`claimed` set prevents double counting, and hashing can change the access times large files report.
 
 `duplicates.rs` also exposes `scan_downloads_duplicates`, a thin wrapper over the same
 size→hash→`verify_identical_subgroups` pipeline restricted to `~/Downloads` only (via an internal
@@ -74,7 +78,9 @@ skips every other scanner entirely — see `tui/mod.rs::run_scan`.
 selected batches' items and calls `trash::delete` (never a permanent delete) per item, collecting
 per-item success/failure rather than aborting on the first error. `dry_run` short-circuits before
 the actual `trash::delete` call but still reports what would have happened, so the dry-run path and
-the real path share the same selection/reporting logic. `CleanResult.trashed` is `Vec<TrashedItem>`
+the real path share the same selection/reporting logic. It refuses (reporting a failure) any item
+that is or contains the `keep` copy of a selected duplicate group, and any duplicate whose `keep`
+copy no longer exists. `CleanResult.trashed` is `Vec<TrashedItem>`
 (path + size + category title), not just paths — that's what lets `write_report` produce a
 per-category breakdown without re-deriving anything from `batches`.
 
@@ -110,5 +116,7 @@ screen render nothing.
 - Deletion is always via `trash::delete` — never `std::fs::remove_dir_all`/`remove_file`.
 - `.git` directories are reported (size shown, `git gc` suggested) but `Category::is_low_risk()`
   must keep returning `false` for `DevKind::GitRepo` so "select all safe" never grabs them.
+- `Batch.irreplaceable` items must stay out of "select all safe".
+- `clean()` must never trash the `keep` copy of a selected duplicate group.
 - Duplicate detection must keep the byte-level `verify_identical_subgroups` step — do not "optimize"
   this back down to hash-only comparison.

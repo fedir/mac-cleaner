@@ -12,7 +12,7 @@ anything is touched.
 ## What it finds
 
 - **Caches & Logs** — `~/Library/Caches/*`, `~/Library/Logs/*`, Xcode DerivedData/Archives,
-  iOS Simulator devices, iOS device backups, npm/pnpm/Yarn/Homebrew caches, `~/.Trash`.
+  iOS Simulator devices, iOS device backups, npm/pnpm/Yarn/Homebrew caches.
 - **Dev clutter** — `node_modules`, Rust `target/` (only next to a `Cargo.toml`),
   `build`/`dist`/`.next` (only next to a `package.json`), Python `.venv`/`venv`/`__pycache__`,
   `.git` directories (reported only — never deleted, `git gc` is suggested instead).
@@ -20,7 +20,8 @@ anything is touched.
   flagged if not accessed in over 180 days.
 - **Duplicate Files** — exact duplicate files (by content hash, then verified
   byte-for-byte) inside `Downloads`, `Desktop`, `Documents`, `Pictures`, `Movies`.
-  The oldest copy is always kept; only the newer redundant copies are offered for cleanup.
+  The oldest copy (by modified time) is always kept; only the redundant copies are offered for
+  cleanup. App libraries (e.g. Photos), git checkouts and dev clutter are not searched.
 
 Scanning is scoped to `$HOME` only — nothing outside your home directory or
 requiring `sudo` is touched.
@@ -28,7 +29,9 @@ requiring `sudo` is touched.
 ## Safety
 
 - Every cleanup action moves files to the **Trash**, never permanently deletes —
-  recoverable from Finder until you empty the Trash.
+  recoverable from Finder until you empty the Trash, which is also when the disk space is freed.
+- iOS device backups and Xcode Archives are never picked by "select all safe".
+- The kept copy of a selected duplicate group is never trashed, even if selected elsewhere.
 - `.git` directories are reported for visibility but never offered for deletion.
 - `--dry-run` runs the full interactive flow without moving anything.
 - Every cleanup run writes a timestamped, human-readable report to
@@ -71,7 +74,7 @@ It can be combined with `--dry-run` or `--plain`.
 | `↑`/`↓` or `j`/`k` | move cursor |
 | `Space` | toggle the highlighted item, or toggle every item in a category |
 | `Enter` | collapse/expand a category |
-| `a` | select all low-risk items (caches/logs + dev clutter, excluding `.git`) |
+| `a` | select all low-risk items (caches/logs + dev clutter, excluding `.git`, iOS backups and Xcode Archives) |
 | `c` | clear selection |
 | `d` | go to the confirmation screen |
 | `q` | quit |
