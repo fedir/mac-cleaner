@@ -198,9 +198,10 @@ fn build_duplicate_batch(home: &Path, mut files: Vec<FoundFile>) -> Batch {
     Batch {
         category: Category::Duplicates,
         label: format!(
-            "{} ({} duplicate copies, {} each, keeping {})",
+            "{} ({} duplicate {}, {} each, keeping {})",
             name,
             dupes.len(),
+            if dupes.len() == 1 { "copy" } else { "copies" },
             format_size(size, BINARY),
             display_path(home, &keep_path)
         ),

@@ -31,7 +31,10 @@ pub struct CleanResult {
 /// A duplicate group promises that its `keep` copy survives, so anything that would break that
 /// promise is refused and reported as a failure: selected items that are (or contain) a kept copy,
 /// and duplicates whose kept copy has disappeared since the scan.
-pub fn clean(batches: &[Batch], dry_run: bool) -> CleanResult {
+///
+/// `proceed` is called before each item; returning `false` stops the run there, leaving the
+/// remaining items untouched.
+pub fn clean(batches: &[Batch], dry_run: bool, mut proceed: impl FnMut() -> bool) -> CleanResult {
     let mut result = CleanResult {
         trashed: Vec::new(),
         failed: Vec::new(),
@@ -48,6 +51,9 @@ pub fn clean(batches: &[Batch], dry_run: bool) -> CleanResult {
         let category = batch.category.title();
         let keep_missing = batch.keep.as_ref().is_some_and(|k| !k.is_file());
         for item in &batch.items {
+            if !proceed() {
+                return result;
+            }
             let refusal = if keep_missing {
                 Some("skipped: the copy to keep no longer exists")
             } else if kept.iter().any(|k| k.starts_with(&item.path)) {
@@ -180,7 +186,7 @@ mod tests {
                 batch(Category::LargeOld, covering, None),
                 batch(Category::Duplicates, dupe, Some(&keep)),
             ];
-            let result = clean(&batches, true);
+            let result = clean(&batches, true, || true);
             assert_eq!(result.trashed.len(), 1);
             assert_eq!(result.trashed[0].path, dupe);
             assert_eq!(result.failed.len(), 1);
@@ -193,7 +199,11 @@ mod tests {
         let keep = std::env::current_exe().unwrap();
         let mut dupes = batch(Category::Duplicates, Path::new("/nonexistent"), Some(&keep));
         dupes.selected = false;
-        let result = clean(&[batch(Category::LargeOld, &keep, None), dupes], true);
+        let result = clean(
+            &[batch(Category::LargeOld, &keep, None), dupes],
+            true,
+            || true,
+        );
         assert_eq!(result.trashed.len(), 1);
         assert!(result.failed.is_empty());
     }
@@ -205,8 +215,22 @@ mod tests {
             Path::new("/nonexistent/dupe"),
             Some(Path::new("/nonexistent/keep")),
         )];
-        let result = clean(&batches, true);
+        let result = clean(&batches, true, || true);
         assert!(result.trashed.is_empty());
         assert_eq!(result.failed.len(), 1);
+    }
+
+    #[test]
+    fn stops_when_told_to() {
+        let batches = ["a", "b", "c"].map(|n| {
+            let path = Path::new("/nonexistent").join(n);
+            batch(Category::CacheLogs, &path, None)
+        });
+        let mut calls = 0;
+        let result = clean(&batches, true, || {
+            calls += 1;
+            calls <= 2
+        });
+        assert_eq!(result.trashed.len(), 2);
     }
 }

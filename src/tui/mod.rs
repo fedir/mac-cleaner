@@ -7,7 +7,10 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode};
+use crossterm::event::{
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyModifiers,
+    MouseButton, MouseEvent, MouseEventKind,
+};
 use crossterm::execute;
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
@@ -76,19 +79,27 @@ fn run_app<B: ratatui::backend::Backend>(
 
     loop {
         if let Screen::Scanning = app.screen {
-            if let Ok(batches) = rx.try_recv() {
-                app.scan_finished(batches);
+            match rx.try_recv() {
+                Ok(batches) => app.scan_finished(batches),
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    anyhow::bail!("the scan stopped unexpectedly")
+                }
             }
         }
+        app.poll_clean()?;
 
-        terminal.draw(|f| render::draw(f, &app))?;
+        terminal.draw(|f| render::draw(f, &mut app))?;
 
-        if event::poll(Duration::from_millis(100))? {
-            if let Event::Key(key) = event::read()? {
-                handle_key(&mut app, key.code, home, mode, &mut rx);
+        // Handle everything that is queued before redrawing: mouse capture reports every movement.
+        let mut wait = Duration::from_millis(100);
+        while !app.should_quit && event::poll(wait)? {
+            match event::read()? {
+                Event::Key(key) => handle_key(&mut app, key, home, mode, &mut rx),
+                Event::Mouse(mouse) => handle_mouse(&mut app, mouse),
+                _ => {}
             }
-        } else {
-            app.tick();
+            wait = Duration::ZERO;
         }
 
         if app.should_quit {
@@ -98,44 +109,112 @@ fn run_app<B: ratatui::backend::Backend>(
     Ok(())
 }
 
+fn handle_mouse(app: &mut App, mouse: MouseEvent) {
+    let delta = match mouse.kind {
+        MouseEventKind::ScrollUp => -3,
+        MouseEventKind::ScrollDown => 3,
+        MouseEventKind::Down(MouseButton::Left) => {
+            if matches!(app.screen, Screen::Results) && !app.show_help {
+                app.status = None;
+                app.click(mouse.column, mouse.row);
+            }
+            return;
+        }
+        _ => return,
+    };
+    match app.screen {
+        Screen::Results if !app.show_help => app.move_cursor(delta),
+        Screen::Confirm | Screen::Done => app.scroll_by(delta),
+        _ => {}
+    }
+}
+
+/// Maps the navigation keys shared by all scrolling screens to a number of rows.
+fn scroll_delta(key: KeyCode, page: usize) -> Option<i32> {
+    // Far enough to reach either end, without overflowing when added to a position.
+    const END: i32 = 1_000_000;
+    let page = page.saturating_sub(1).max(1) as i32;
+    match key {
+        KeyCode::Up | KeyCode::Char('k') => Some(-1),
+        KeyCode::Down | KeyCode::Char('j') => Some(1),
+        KeyCode::PageUp => Some(-page),
+        KeyCode::PageDown => Some(page),
+        KeyCode::Home | KeyCode::Char('g') => Some(-END),
+        KeyCode::End | KeyCode::Char('G') => Some(END),
+        _ => None,
+    }
+}
+
 fn handle_key(
     app: &mut App,
-    key: KeyCode,
+    key: KeyEvent,
     home: &Path,
     mode: ScanMode,
     rx: &mut mpsc::Receiver<Vec<Batch>>,
 ) {
+    // Raw mode turns Ctrl+C into an ordinary key press.
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    let interrupt = ctrl && key.code == KeyCode::Char('c');
+    if ctrl && !interrupt {
+        return;
+    }
+    app.status = None;
+
+    if let Screen::Cleaning = app.screen {
+        // Quitting here would lose the report, so finish the current item first.
+        if interrupt || key.code == KeyCode::Esc {
+            app.stop_clean();
+        }
+        return;
+    }
+    if interrupt {
+        app.should_quit = true;
+        return;
+    }
+    if app.show_help {
+        app.show_help = false;
+        return;
+    }
+
+    let delta = scroll_delta(key.code, app.page);
     match app.screen {
         Screen::Scanning => {
-            if key == KeyCode::Char('q') {
+            if key.code == KeyCode::Char('q') {
                 app.should_quit = true;
             }
         }
-        Screen::Results => match key {
+        Screen::Results => match key.code {
             KeyCode::Char('q') => app.should_quit = true,
-            KeyCode::Up | KeyCode::Char('k') => app.move_cursor(-1),
-            KeyCode::Down | KeyCode::Char('j') => app.move_cursor(1),
+            KeyCode::Char('?') => app.show_help = true,
             KeyCode::Char(' ') => app.toggle_at_cursor(),
             KeyCode::Enter => app.toggle_collapse_at_cursor(),
+            KeyCode::Left | KeyCode::Char('h') => app.go_left(),
+            KeyCode::Right | KeyCode::Char('l') => app.go_right(),
+            KeyCode::Tab => app.next_category(),
+            KeyCode::BackTab => app.previous_category(),
             KeyCode::Char('a') => app.select_all_safe(),
             KeyCode::Char('c') => app.clear_selection(),
-            KeyCode::Char('d') if app.selected_count() > 0 => {
-                app.screen = Screen::Confirm;
+            KeyCode::Char('d') => app.open_confirm(),
+            _ => {
+                if let Some(delta) = delta {
+                    app.move_cursor(delta);
+                }
             }
-            _ => {}
         },
-        Screen::Confirm => match key {
-            KeyCode::Char('y') => app.run_clean(),
+        Screen::Confirm => match key.code {
+            KeyCode::Char('y') => app.start_clean(),
             KeyCode::Char('n') | KeyCode::Esc => app.screen = Screen::Results,
-            _ => {}
+            _ => app.scroll_by(delta.unwrap_or(0)),
         },
-        Screen::Done => match key {
+        Screen::Cleaning => {}
+        Screen::Done => match key.code {
             KeyCode::Char('q') => app.should_quit = true,
+            KeyCode::Char('b') | KeyCode::Esc => app.screen = Screen::Results,
             KeyCode::Char('r') => {
                 *rx = spawn_scan(home.to_path_buf(), mode);
                 *app = App::new(home.to_path_buf(), app.dry_run, mode);
             }
-            _ => {}
+            _ => app.scroll_by(delta.unwrap_or(0)),
         },
     }
 }
