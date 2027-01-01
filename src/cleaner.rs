@@ -8,6 +8,9 @@ use humansize::{format_size, BINARY};
 
 use crate::model::Batch;
 
+/// Where cleanup reports go, relative to the home directory.
+pub const REPORT_DIR: &str = "Library/Logs/mac-cleaner";
+
 pub struct TrashedItem {
     pub path: PathBuf,
     pub size: u64,
@@ -84,7 +87,7 @@ pub fn clean(batches: &[Batch], dry_run: bool) -> CleanResult {
 /// `~/Library/Logs/mac-cleaner/`, one file per run, listing exactly which file was removed from
 /// which folder. Returns the path it wrote to.
 pub fn write_report(home: &Path, result: &CleanResult, dry_run: bool) -> io::Result<PathBuf> {
-    let dir = home.join("Library/Logs/mac-cleaner");
+    let dir = home.join(REPORT_DIR);
     fs::create_dir_all(&dir)?;
 
     let now = Local::now();

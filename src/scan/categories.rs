@@ -5,6 +5,7 @@ use std::process::Command;
 
 use rayon::prelude::*;
 
+use crate::cleaner::REPORT_DIR;
 use crate::model::{Batch, Candidate, Category};
 use crate::util::{dir_size, last_accessed};
 
@@ -67,7 +68,11 @@ pub fn scan_cache_logs(home: &Path) -> Vec<Batch> {
             .to_string();
         targets.push((format!("App cache — {name}"), child, None));
     }
+    let own_reports = home.join(REPORT_DIR);
     for child in list_children(&home.join("Library/Logs")) {
+        if child == own_reports {
+            continue;
+        }
         let name = child
             .file_name()
             .unwrap_or_default()
@@ -201,6 +206,17 @@ mod tests {
         let found = home.find(&scan_cache_logs(&home.0), "Library/Caches/Yarn");
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].label, "Yarn cache");
+    }
+
+    #[test]
+    fn own_reports_are_not_offered() {
+        let home = TempHome::new(
+            "reports",
+            &["Library/Logs/mac-cleaner/x", "Library/Logs/other/x"],
+        );
+        let batches = scan_cache_logs(&home.0);
+        assert!(home.find(&batches, REPORT_DIR).is_empty());
+        assert_eq!(home.find(&batches, "Library/Logs/other").len(), 1);
     }
 
     #[test]
