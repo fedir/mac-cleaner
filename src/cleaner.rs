@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -23,6 +24,10 @@ pub struct CleanResult {
 
 /// Moves every item belonging to a selected batch to the Trash (never permanently deletes).
 /// In dry-run mode, nothing is touched — the result reports what *would* have been trashed.
+///
+/// A duplicate group promises that its `keep` copy survives, so anything that would break that
+/// promise is refused and reported as a failure: selected items that are (or contain) a kept copy,
+/// and duplicates whose kept copy has disappeared since the scan.
 pub fn clean(batches: &[Batch], dry_run: bool) -> CleanResult {
     let mut result = CleanResult {
         trashed: Vec::new(),
@@ -30,9 +35,27 @@ pub fn clean(batches: &[Batch], dry_run: bool) -> CleanResult {
         bytes_reclaimed: 0,
     };
 
+    let kept: HashSet<&Path> = batches
+        .iter()
+        .filter(|b| b.selected)
+        .filter_map(|b| b.keep.as_deref())
+        .collect();
+
     for batch in batches.iter().filter(|b| b.selected) {
         let category = batch.category.title();
+        let keep_missing = batch.keep.as_ref().is_some_and(|k| !k.is_file());
         for item in &batch.items {
+            let refusal = if keep_missing {
+                Some("skipped: the copy to keep no longer exists")
+            } else if kept.iter().any(|k| k.starts_with(&item.path)) {
+                Some("skipped: this is the copy kept for a selected duplicate group")
+            } else {
+                None
+            };
+            if let Some(reason) = refusal {
+                result.failed.push((item.path.clone(), reason.to_string()));
+                continue;
+            }
             let trashed_item = || TrashedItem {
                 path: item.path.clone(),
                 size: item.size,
@@ -118,4 +141,69 @@ pub fn write_report(home: &Path, result: &CleanResult, dry_run: bool) -> io::Res
 
     fs::write(&path, out)?;
     Ok(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Candidate, Category};
+
+    fn batch(category: Category, path: &Path, keep: Option<&Path>) -> Batch {
+        Batch {
+            category,
+            label: "test".into(),
+            items: vec![Candidate {
+                path: path.to_path_buf(),
+                size: 10,
+                is_dir: false,
+                last_accessed: None,
+            }],
+            keep: keep.map(Path::to_path_buf),
+            selected: true,
+            note: None,
+            irreplaceable: false,
+        }
+    }
+
+    // Dry runs share the selection logic with real runs, so these never touch the Trash.
+
+    #[test]
+    fn kept_copy_is_never_trashed_through_another_batch() {
+        // Any file that exists will do as the kept copy.
+        let keep = std::env::current_exe().unwrap();
+        let dupe = Path::new("/nonexistent/dupe");
+        for covering in [keep.as_path(), keep.parent().unwrap()] {
+            let batches = [
+                batch(Category::LargeOld, covering, None),
+                batch(Category::Duplicates, dupe, Some(&keep)),
+            ];
+            let result = clean(&batches, true);
+            assert_eq!(result.trashed.len(), 1);
+            assert_eq!(result.trashed[0].path, dupe);
+            assert_eq!(result.failed.len(), 1);
+            assert_eq!(result.failed[0].0, covering);
+        }
+    }
+
+    #[test]
+    fn kept_copy_can_be_trashed_when_its_duplicates_are_not_selected() {
+        let keep = std::env::current_exe().unwrap();
+        let mut dupes = batch(Category::Duplicates, Path::new("/nonexistent"), Some(&keep));
+        dupes.selected = false;
+        let result = clean(&[batch(Category::LargeOld, &keep, None), dupes], true);
+        assert_eq!(result.trashed.len(), 1);
+        assert!(result.failed.is_empty());
+    }
+
+    #[test]
+    fn duplicates_are_refused_when_kept_copy_is_gone() {
+        let batches = [batch(
+            Category::Duplicates,
+            Path::new("/nonexistent/dupe"),
+            Some(Path::new("/nonexistent/keep")),
+        )];
+        let result = clean(&batches, true);
+        assert!(result.trashed.is_empty());
+        assert_eq!(result.failed.len(), 1);
+    }
 }
