@@ -1,7 +1,6 @@
 mod app;
 mod render;
 
-use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -30,29 +29,17 @@ pub enum ScanMode {
     DownloadsDuplicatesOnly,
 }
 
-fn run_scan(home: PathBuf, mode: ScanMode) -> Vec<Batch> {
+pub fn run_scan(home: &Path, mode: ScanMode) -> Vec<Batch> {
     match mode {
-        ScanMode::Full => {
-            let mut batches: Vec<Batch> = Vec::new();
-            batches.extend(scan::scan_cache_logs(&home));
-            batches.extend(scan::scan_dev_clutter(&home));
-
-            let claimed: HashSet<PathBuf> = batches
-                .iter()
-                .flat_map(|b| b.items.iter().map(|c| c.path.clone()))
-                .collect();
-            batches.extend(scan::scan_large_files(&home, &claimed));
-            batches.extend(scan::scan_duplicates(&home));
-            batches
-        }
-        ScanMode::DownloadsDuplicatesOnly => scan::scan_downloads_duplicates(&home),
+        ScanMode::Full => scan::scan_all(home),
+        ScanMode::DownloadsDuplicatesOnly => scan::scan_downloads_duplicates(home),
     }
 }
 
 fn spawn_scan(home: PathBuf, mode: ScanMode) -> mpsc::Receiver<Vec<Batch>> {
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
-        let batches = run_scan(home, mode);
+        let batches = run_scan(&home, mode);
         let _ = tx.send(batches);
     });
     rx

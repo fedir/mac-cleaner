@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -124,6 +125,14 @@ pub fn scan_cache_logs(home: &Path) -> Vec<Batch> {
         targets.push(("Homebrew cache".to_string(), brew_cache, None));
     }
 
+    // Yarn's and Homebrew's caches normally live in ~/Library/Caches, so they are found twice.
+    // Walk in reverse to keep the later, specifically labeled entry.
+    let mut seen = HashSet::new();
+    targets.reverse();
+    targets.retain(|(_, path, _)| {
+        seen.insert(fs::canonicalize(path).unwrap_or_else(|_| path.clone()))
+    });
+
     targets
         .into_par_iter()
         .filter_map(|(label, path, note)| {
@@ -184,6 +193,14 @@ mod tests {
         let home = TempHome::new("trash", &[".Trash/x"]);
         let batches = scan_cache_logs(&home.0);
         assert!(home.find(&batches, ".Trash").is_empty());
+    }
+
+    #[test]
+    fn cache_with_its_own_entry_is_listed_once() {
+        let home = TempHome::new("yarn", &["Library/Caches/Yarn/x"]);
+        let found = home.find(&scan_cache_logs(&home.0), "Library/Caches/Yarn");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].label, "Yarn cache");
     }
 
     #[test]
