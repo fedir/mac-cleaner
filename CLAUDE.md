@@ -37,21 +37,21 @@ Single binary crate. The pipeline is: **scan → model → TUI/cleaner**.
   `Batch::is_low_risk()` combines it with the category and is what "select all safe" uses.
 
 ### Scanners (`src/scan/`)
-Four independent scanners, all scoped to `$HOME` only (no sudo/system paths), each returning `Vec<Batch>`:
+All scoped to `$HOME` only (no sudo/system paths), producing `Vec<Batch>`:
+- `walk.rs` — `walk_home` finds dev clutter and large files in one parallel walk (one rayon task per
+  directory), because listing directories dominates scan time. It holds the top-level skip lists and
+  doesn't descend into clutter or macOS packages. Results are sorted, since threads finish in any order.
 - `categories.rs` — known cache/log locations (`~/Library/Caches/*`, Xcode DerivedData, iOS
   backups, package-manager caches, etc.). One batch per discovered directory, deduplicated by canonical
   path. Skips the app's own reports. `~/.Trash` is left out: it can't be moved to the Trash.
-- `dev_clutter.rs` — walks `$HOME` looking for `node_modules`, `target/` (only if a sibling
-  `Cargo.toml` exists), `build`/`dist`/`.next` (only if a sibling `package.json` exists),
-  Python venvs (verified via `pyvenv.cfg`), `__pycache__`, and `.git`. Stops descending once it
-  matches a clutter dir (`skip_current_dir`) so it never recurses into `node_modules` internals.
-  Skips top-level tool/install dirs (`.nvm`, `.cargo`, `.vscode`, etc.) — these contain their own
-  internal `node_modules`/`dist` that would break the tool if deleted. Walks upward from a match
+- `dev_clutter.rs` — `classify` recognises `node_modules`, `target/` (only if a sibling `Cargo.toml`
+  exists), `build`/`dist`/`.next` (only if a sibling `package.json` exists), Python venvs (verified
+  via `pyvenv.cfg`), `__pycache__`, and `.git`. `clutter_batches` sizes the matches and walks upward
   to the nearest manifest file (`package.json`/`Cargo.toml`/`pyproject.toml`/`go.mod`) to derive a
-  human-friendly project name for the batch label.
-- `large_files.rs` — top 50 biggest individual files under `$HOME`, flagged "old" past 180 days.
-  Takes a `claimed: &HashSet<PathBuf>` (the paths already matched by the cache/dev-clutter scans)
-  so the same directory isn't both reported as e.g. `node_modules` and walked again as loose files.
+  human-friendly project name for the batch label. Tool/install dirs (`.nvm`, `.cargo`, `.vscode`,
+  etc.) are skipped by the walk: deleting their internal `node_modules`/`dist` would break the tool.
+- `large_files.rs` — top 50 biggest individual files, flagged "old" past 180 days. Skips anything
+  inside a `claimed` path (already offered by the cache/dev-clutter scans).
 - `duplicates.rs` — scoped to `Downloads`/`Desktop`/`Documents`/`Pictures`/`Movies` only (hashing
   the whole home directory would be too slow). Three-stage pipeline to avoid both false positives
   and missed duplicates: group by file size → BLAKE3-hash files that share a size → byte-for-byte
@@ -59,13 +59,13 @@ Four independent scanners, all scoped to `$HOME` only (no sudo/system paths), ea
   against the theoretical case of a hash collision before anything is offered for deletion). The
   oldest copy (by modified, then created time; never access time, which hashing can change) in a
   verified group is kept; the rest become the batch's deletable items. `is_managed_dir` prunes
-  macOS packages, git checkouts and dev clutter. The large-file and dev-clutter walks also prune
-  macOS packages (`util::is_package_dir`).
+  macOS packages, git checkouts and dev clutter.
 
-`scan::scan_all` (used by both the TUI and `--plain`, via `tui::run_scan`) runs `scan_cache_logs` →
-`scan_dev_clutter` → builds the `claimed` set from their candidates → `scan_large_files` →
-`scan_duplicates`, then drops large files already offered as duplicates. The order matters: the
-`claimed` set prevents double counting, and hashing can change the access times large files report.
+`scan::scan_all` (used by both the TUI and `--plain`, via `tui::run_scan`) runs `scan_cache_logs` and
+`walk_home` side by side → `clutter_batches` → `large_file_batches` → `scan_duplicates`, then drops
+large files already offered as duplicates. The walk must finish before the duplicate scan: hashing can
+change the access times large files report. Size directories with one `util::dir_sizes` call for the
+whole list, not one call per directory, so that a single huge directory is spread over all threads.
 
 `duplicates.rs` also exposes `scan_downloads_duplicates`, a thin wrapper over the same
 size→hash→`verify_identical_subgroups` pipeline restricted to `~/Downloads` only (via an internal
