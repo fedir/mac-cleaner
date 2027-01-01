@@ -33,7 +33,7 @@ jobs:
         run: |
           set -euo pipefail
           tarball="mac-cleaner-${{ github.ref_name }}-${{ matrix.target }}.tar.gz"
-          tar -czf "$tarball" -C "target/${{ matrix.target }}/release" mac-cleaner
+          tar -czf "$tarball" -C "target/${{ matrix.target }}/release" mac-cleaner -C "$GITHUB_WORKSPACE" LICENSE
           echo "TARBALL=$tarball" >> "$GITHUB_ENV"
 
       - uses: actions/upload-artifact@v4
