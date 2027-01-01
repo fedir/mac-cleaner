@@ -136,6 +136,7 @@ pub fn scan_dev_clutter(home: &Path) -> Vec<Batch> {
                 keep: None,
                 selected: false,
                 note,
+                irreplaceable: false,
             }
         })
         .filter(|b| b.total_size() > 0)

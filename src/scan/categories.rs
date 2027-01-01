@@ -51,6 +51,7 @@ fn make_batch(
         keep: None,
         selected: false,
         note,
+        irreplaceable: false,
     })
 }
 
@@ -83,7 +84,7 @@ pub fn scan_cache_logs(home: &Path) -> Vec<Batch> {
     let xcode_archives = home.join("Library/Developer/Xcode/Archives");
     targets.push((
         "Xcode Archives".to_string(),
-        xcode_archives,
+        xcode_archives.clone(),
         Some(
             "Old app archives — check you don't need them for re-submission before deleting."
                 .to_string(),
@@ -131,6 +132,67 @@ pub fn scan_cache_logs(home: &Path) -> Vec<Batch> {
 
     targets
         .into_par_iter()
-        .filter_map(|(label, path, note)| make_batch(Category::CacheLogs, label, path, note))
+        .filter_map(|(label, path, note)| {
+            let irreplaceable = path == xcode_archives || path.starts_with(&ios_backups);
+            make_batch(Category::CacheLogs, label, path, note).map(|b| Batch { irreplaceable, ..b })
+        })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TempHome(PathBuf);
+
+    impl TempHome {
+        /// Creates a home directory containing a small file at each of the given relative paths.
+        fn new(name: &str, files: &[&str]) -> Self {
+            let root = std::env::temp_dir().join(format!(
+                "mac-cleaner-test-categories-{name}-{}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&root);
+            for file in files {
+                let path = root.join(file);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, b"data").unwrap();
+            }
+            TempHome(root)
+        }
+
+        fn find(&self, batches: &[Batch], rel: &str) -> Vec<Batch> {
+            let path = self.0.join(rel);
+            batches
+                .iter()
+                .filter(|b| b.items[0].path == path)
+                .cloned()
+                .collect()
+        }
+    }
+
+    impl Drop for TempHome {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn backups_and_archives_are_not_low_risk() {
+        let backup = "Library/Application Support/MobileSync/Backup/device";
+        let archives = "Library/Developer/Xcode/Archives";
+        let derived = "Library/Developer/Xcode/DerivedData";
+        let home = TempHome::new(
+            "risk",
+            &[
+                &format!("{backup}/x"),
+                &format!("{archives}/x"),
+                &format!("{derived}/x"),
+            ],
+        );
+        let batches = scan_cache_logs(&home.0);
+        assert!(!home.find(&batches, backup)[0].is_low_risk());
+        assert!(!home.find(&batches, archives)[0].is_low_risk());
+        assert!(home.find(&batches, derived)[0].is_low_risk());
+    }
 }

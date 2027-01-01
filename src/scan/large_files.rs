@@ -87,6 +87,7 @@ pub fn scan_large_files(home: &Path, claimed: &HashSet<PathBuf>) -> Vec<Batch> {
                 keep: None,
                 selected: false,
                 note: age_note,
+                irreplaceable: false,
             }
         })
         .collect()

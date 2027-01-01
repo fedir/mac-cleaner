@@ -164,7 +164,7 @@ impl App {
     }
 
     pub fn select_all_safe(&mut self) {
-        for b in self.batches.iter_mut().filter(|b| b.category.is_low_risk()) {
+        for b in self.batches.iter_mut().filter(|b| b.is_low_risk()) {
             b.selected = true;
         }
     }

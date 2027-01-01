@@ -177,6 +177,7 @@ fn build_duplicate_batch(home: &Path, mut files: Vec<(PathBuf, u64, Option<Syste
         keep: Some(keep_path),
         selected: false,
         note: None,
+        irreplaceable: false,
     }
 }
 
