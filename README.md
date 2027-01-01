@@ -114,3 +114,10 @@ GitHub Release automatically:
 git tag v0.1.0
 git push origin v0.1.0
 ```
+
+## License
+
+Copyright (C) 2026 Fedir RYKHTIK
+
+Licensed under the [GNU General Public License v3.0](LICENSE) (`GPL-3.0-only`). It comes with no
+warranty, to the extent permitted by law.
