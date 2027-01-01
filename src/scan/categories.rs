@@ -124,13 +124,6 @@ pub fn scan_cache_logs(home: &Path) -> Vec<Batch> {
         targets.push(("Homebrew cache".to_string(), brew_cache, None));
     }
 
-    let trash = home.join(".Trash");
-    targets.push((
-        "Trash (already deleted files)".to_string(),
-        trash,
-        Some("Emptying this permanently deletes what's already in the Trash.".to_string()),
-    ));
-
     targets
         .into_par_iter()
         .filter_map(|(label, path, note)| {
@@ -184,6 +177,13 @@ mod tests {
         let batches = scan_cache_logs(&home.0);
         assert!(home.find(&batches, "Library/pnpm").is_empty());
         assert_eq!(home.find(&batches, "Library/pnpm/store").len(), 1);
+    }
+
+    #[test]
+    fn trash_is_not_offered() {
+        let home = TempHome::new("trash", &[".Trash/x"]);
+        let batches = scan_cache_logs(&home.0);
+        assert!(home.find(&batches, ".Trash").is_empty());
     }
 
     #[test]
